@@ -291,6 +291,13 @@ def create_app(env="development"):
     from src.api.routes.driver_content_routes import (  # 橱窗/书店多租户 API + 通道 B 内容信号
         driver_content_bp, signal_content_bp,
     )
+    from src.api.routes.sms_auth_routes import sms_auth_bp  # 招聘会：短信验证码登录
+    from src.api.routes.company_routes import company_bp  # 招聘会：参会企业
+    from src.api.routes.online_resume_routes import online_resume_bp  # 招聘会：结构化在线简历
+    from src.api.routes.appointment_routes import appointment_bp  # 招聘会：参会预约
+    from src.api.routes.favorite_routes import favorite_bp  # 招聘会：收藏
+    from src.api.routes.service_record_routes import service_record_bp  # 招聘会：个人服务记录
+    from src.api.routes.feedback_routes import feedback_bp  # 招聘会：意见反馈
 
     # Phase 1：THOMAS_CORE_MODE=http 时，核面（auth/ask/compliance）不装进宿主进程，
     # 改由 core_proxy 蓝图转发到核进程（:5300）；inprocess 为默认，行为与刀 4 前一致。
@@ -332,6 +339,13 @@ def create_app(env="development"):
     app.register_blueprint(card_bp, url_prefix="/v1")  # HarmonyOS Cards (/v1/card/*)
     app.register_blueprint(driver_content_bp, url_prefix="/v1/driver")  # 多租户内容
     app.register_blueprint(signal_content_bp, url_prefix="/v1")  # 通道 B：/v1/signals/content
+    app.register_blueprint(sms_auth_bp, url_prefix="/v1/auth/sms")  # 招聘会：短信验证码登录
+    app.register_blueprint(company_bp, url_prefix="/v1/companies")  # 招聘会：参会企业
+    app.register_blueprint(online_resume_bp, url_prefix="/v1/resume")  # 招聘会：在线简历（/v1/resume/online）
+    app.register_blueprint(appointment_bp, url_prefix="/v1/appointments")  # 招聘会：参会预约（T022）
+    app.register_blueprint(favorite_bp, url_prefix="/v1/favorites")  # 招聘会：收藏（T026）
+    app.register_blueprint(service_record_bp, url_prefix="/v1")  # 招聘会：个人服务记录（T027）
+    app.register_blueprint(feedback_bp, url_prefix="/v1")  # 招聘会：意见反馈（T027）
 
     # --- Health check ---
     @app.route("/health", methods=["GET"])

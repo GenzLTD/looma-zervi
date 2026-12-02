@@ -5,7 +5,10 @@ Ownership: szbenyx
 Endpoints:
   GET  /v1/jobs/          - List jobs (alias of /list, for HarmonyOS)
   GET  /v1/jobs/list      - List persisted jobs (fallback to mock)
+                            Query: ?attendance=online_offline|online_only&page=1&page_size=50
+                            Returns: jobs[], total, counts{online_offline,online_only}, has_more
   GET  /v1/jobs/search    - Search jobs by keyword
+                            Query: ?q=前端&location=深圳&attendance=...&page=&page_size=
   GET  /v1/jobs/recommend - AI-recommended jobs for current user
   GET  /v1/jobs/<job_id>  - Get job detail by ID
   POST /v1/jobs/upload    - Upload JD file (PDF/DOCX), auto-parsed via MarkItDown + LLM
@@ -197,15 +200,115 @@ def _get_persisted_jobs() -> list[dict]:
 # ── Endpoints ──
 
 
+def _db_local():
+    """Local DatabaseManager（招聘会富化查询用，沿 application_routes 模式）。"""
+    from src.db.manager import DatabaseManager
+
+    db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
+    return DatabaseManager(db_path)
+
+
+def _enrich_and_filter(jobs: list[dict], attendance_filter: str = "") -> tuple[list[dict], dict]:
+    """招聘会富化（T013，US2）：
+
+    1. 按 company 名关联 companies 表 → 补 attendance / booth_no(boothNo) / company_id(companyId)；
+    2. 统计线上线下计数（counts 基于全量富化结果，不受 attendance 筛选影响）；
+    3. 已登录用户补 favorite / applied 状态位（未登录返回 False）；
+    4. attendance 筛选（online_offline | online_only）。
+    """
+    user_id = g.get("user_id")
+    is_guest = g.get("user_tier") == "guest"
+
+    comp_by_name: dict[str, dict] = {}
+    favs: set[str] = set()
+    applied: set[str] = set()
+    try:
+        db = _db_local()
+        with db.get_conn() as conn:
+            for r in conn.execute(
+                "SELECT id, name, booth_no, attendance FROM companies"
+            ).fetchall():
+                comp_by_name[r["name"]] = dict(r)
+            if user_id and not is_guest:
+                for r in conn.execute(
+                    """SELECT target_id FROM favorites
+                       WHERE user_id = ? AND fav_type = 'job'""",
+                    (str(user_id),),
+                ).fetchall():
+                    favs.add(str(r["target_id"]))
+                for r in conn.execute(
+                    """SELECT job_id FROM applications
+                       WHERE seeker_user_id = ? AND status = 'submitted'""",
+                    (str(user_id),),
+                ).fetchall():
+                    applied.add(str(r["job_id"]))
+    except Exception as e:
+        logger.warning("jobfair enrich lookup skipped: %s", e)
+
+    counts = {"online_offline": 0, "online_only": 0}
+    enriched: list[dict] = []
+    for j in jobs:
+        comp = comp_by_name.get(j.get("company") or "")
+        attendance = (comp or {}).get("attendance") or ""
+        booth = (comp or {}).get("booth_no") or ""
+        j["attendance"] = attendance
+        j["booth_no"] = booth
+        j["boothNo"] = booth
+        j["company_id"] = (comp or {}).get("id") or ""
+        j["companyId"] = j["company_id"]
+        j["favorite"] = str(j.get("id") or "") in favs
+        j["applied"] = str(j.get("id") or "") in applied
+        if attendance == "online_only":
+            counts["online_only"] += 1
+        elif attendance == "online_offline":
+            counts["online_offline"] += 1
+        enriched.append(j)
+
+    if attendance_filter in ("online_offline", "online_only"):
+        filtered = [j for j in enriched if j["attendance"] == attendance_filter]
+    else:
+        filtered = enriched
+    return filtered, counts
+
+
+def _paginate(items: list[dict]) -> tuple[list[dict], int, int, bool]:
+    """page/page_size 分页；返回 (切片, page, page_size, has_more)。"""
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = min(100, max(1, int(request.args.get("page_size", 50))))
+    except (TypeError, ValueError):
+        page_size = 50
+    start = (page - 1) * page_size
+    sliced = items[start:start + page_size]
+    has_more = start + page_size < len(items)
+    return sliced, page, page_size, has_more
+
+
 @jobs_bp.route("/list", methods=["GET"])
 @optional_auth
 def list_jobs():
-    """List available jobs: persisted first, then mock fallback."""
+    """List available jobs: persisted first, then mock fallback.
+
+    招聘会扩展（T013）：attendance 筛选 + 线上线下计数 + favorite/applied 状态位 + 分页。
+    """
     persisted = _get_persisted_jobs()
-    if persisted:
-        return jsonify(jobs=persisted, total=len(persisted))
-    fallback = _fallback_jobs()
-    return jsonify(jobs=fallback, total=len(fallback))
+    source = persisted if persisted else _fallback_jobs()
+
+    attendance = (request.args.get("attendance") or "").strip()
+    filtered, counts = _enrich_and_filter(source, attendance)
+    sliced, page, page_size, has_more = _paginate(filtered)
+
+    return jsonify(
+        jobs=sliced,
+        total=len(filtered),
+        counts=counts,
+        page=page,
+        page_size=page_size,
+        has_more=has_more,
+    )
 
 
 @jobs_bp.route("/upload", methods=["POST"])
@@ -480,7 +583,8 @@ def search_jobs():
     """
     q = (request.args.get("q") or "").strip().lower()
     location = (request.args.get("location") or "").strip().lower()
-    if not q and not location:
+    attendance = (request.args.get("attendance") or "").strip()
+    if not q and not location and not attendance:
         # No filter → return all
         return list_jobs()
 
@@ -493,7 +597,7 @@ def search_jobs():
         company = (j.get("company") or "").lower()
         desc = (j.get("description") or "").lower()
         loc = (j.get("location") or "").lower()
-        tags_text = " ".join(j.get("tags") or []) if j.get("tags") else ""
+        tags_text = " " .join(j.get("tags") or []) if j.get("tags") else ""
 
         matches = True
         if q:
@@ -504,7 +608,16 @@ def search_jobs():
         if matches:
             filtered.append(j)
 
-    return jsonify(jobs=filtered, total=len(filtered))
+    enriched, counts = _enrich_and_filter(filtered, attendance)
+    sliced, page, page_size, has_more = _paginate(enriched)
+    return jsonify(
+        jobs=sliced,
+        total=len(enriched),
+        counts=counts,
+        page=page,
+        page_size=page_size,
+        has_more=has_more,
+    )
 
 
 def _allow_seed_demo() -> bool:

@@ -37,6 +37,10 @@ def app():
     # Reset to a clean stub baseline before every app so later tests
     # (e.g. tier gating relying on PAYMENT_STUB_MODE=true) aren't poisoned.
     os.environ["PAYMENT_STUB_MODE"] = "true"
+    # backend/.env pins THOMAS_CORE_MODE=http, which sends auth through the
+    # core HTTP port (:5300) and 502s every test when no core is running.
+    # Tests always run the core in-process.
+    os.environ["THOMAS_CORE_MODE"] = "inprocess"
     for _k in (
         "WECHAT_MCHID",
         "WECHAT_APPID",

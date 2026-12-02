@@ -754,3 +754,101 @@ CREATE UNIQUE INDEX idx_fleets_invite_code ON fleets(invite_code);
 CREATE VIEW IF NOT EXISTS v_core_signal_ingest AS SELECT * FROM signal_ingest;
 CREATE VIEW IF NOT EXISTS v_core_signal_outbox AS SELECT * FROM signal_outbox;
 CREATE VIEW IF NOT EXISTS v_core_signal_dlq  AS SELECT * FROM signal_dlq;
+
+-- ============================================
+-- 招聘会服务（jobfair）表 — spec/jobfair-ui-alignment T004
+-- FK 只指向 users(id)；收藏/预约带 UNIQUE 幂等约束
+-- ============================================
+
+CREATE TABLE sms_code_sessions (
+    id          TEXT PRIMARY KEY,
+    phone       TEXT NOT NULL,                 -- 归一化手机号（region 前缀 + 数字）
+    region      TEXT DEFAULT 'cn',             -- cn | hmt_overseas
+    code_hash   TEXT NOT NULL,                 -- sha256(code)，不落明文
+    expires_at  TEXT NOT NULL,                 -- sent_at + 30min
+    sent_at     TEXT NOT NULL,
+    used        INTEGER DEFAULT 0
+);
+CREATE INDEX idx_sms_code_phone ON sms_code_sessions(phone, sent_at DESC);
+
+CREATE TABLE companies (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    booth_no    TEXT DEFAULT '',               -- 展位号，如 A012
+    industry    TEXT DEFAULT '',
+    city        TEXT DEFAULT '',
+    attendance  TEXT DEFAULT 'online_offline', -- online_offline | online_only
+    job_count   INTEGER DEFAULT 0,             -- 缓存列
+    created_at  TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_companies_booth ON companies(booth_no);
+CREATE INDEX idx_companies_attendance ON companies(attendance);
+
+CREATE TABLE favorites (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    fav_type    TEXT NOT NULL,                 -- job | company
+    target_id   TEXT NOT NULL,
+    created_at  TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+CREATE UNIQUE INDEX idx_favorites_unique ON favorites(user_id, fav_type, target_id);
+
+CREATE TABLE online_resumes (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL,
+    doc           TEXT NOT NULL DEFAULT '{}',  -- 结构化 JSON：basics/work/project/education/certificate/summary
+    last_saved_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+CREATE UNIQUE INDEX idx_online_resumes_user ON online_resumes(user_id);
+
+CREATE TABLE appointment_sessions (
+    id           TEXT PRIMARY KEY,
+    venue        TEXT NOT NULL,
+    date         TEXT NOT NULL,
+    time_slot    TEXT NOT NULL,
+    capacity     INTEGER NOT NULL DEFAULT 0,
+    booked_count INTEGER NOT NULL DEFAULT 0,
+    deadline     TEXT,                         -- 截止时间，NULL 表示不截止
+    status       TEXT DEFAULT 'open',          -- open | closed
+    created_at   TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE appointment_records (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL,
+    role         TEXT NOT NULL,                -- candidate | staff
+    phone        TEXT DEFAULT '',
+    name         TEXT DEFAULT '',
+    id_type      TEXT DEFAULT '',
+    id_number    TEXT DEFAULT '',
+    city         TEXT DEFAULT '',
+    university   TEXT DEFAULT '',
+    education    TEXT DEFAULT '',
+    major        TEXT DEFAULT '',
+    session_id   TEXT,
+    submitted_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id),
+    FOREIGN KEY (session_id) REFERENCES appointment_sessions(id)
+);
+CREATE UNIQUE INDEX idx_appointment_records_unique ON appointment_records(user_id, session_id);
+
+CREATE TABLE service_records (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    record_type TEXT NOT NULL,                 -- match | score | improve | appointment
+    summary     TEXT DEFAULT '',
+    ref_id      TEXT DEFAULT '',
+    created_at  TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+CREATE INDEX idx_service_records_user ON service_records(user_id, created_at DESC);
+
+CREATE TABLE feedback (
+    id         TEXT PRIMARY KEY,
+    user_id    TEXT,
+    content    TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
