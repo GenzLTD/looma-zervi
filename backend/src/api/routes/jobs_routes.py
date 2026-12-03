@@ -21,6 +21,7 @@ import logging
 import time
 import uuid
 from datetime import datetime, timezone, timedelta
+from typing import Iterable
 
 from flask import Blueprint, request, jsonify, current_app, g
 
@@ -208,20 +209,9 @@ def _db_local():
     return DatabaseManager(db_path)
 
 
-def _enrich_and_filter(jobs: list[dict], attendance_filter: str = "") -> tuple[list[dict], dict]:
-    """招聘会富化（T013，US2）：
-
-    1. 按 company 名关联 companies 表 → 补 attendance / booth_no(boothNo) / company_id(companyId)；
-    2. 统计线上线下计数（counts 基于全量富化结果，不受 attendance 筛选影响）；
-    3. 已登录用户补 favorite / applied 状态位（未登录返回 False）；
-    4. attendance 筛选（online_offline | online_only）。
-    """
-    user_id = g.get("user_id")
-    is_guest = g.get("user_tier") == "guest"
-
+def _jobfair_company_map() -> dict[str, dict]:
+    """companies 表 → {name: row}（招聘会富化与匹配现场优先共用）。"""
     comp_by_name: dict[str, dict] = {}
-    favs: set[str] = set()
-    applied: set[str] = set()
     try:
         db = _db_local()
         with db.get_conn() as conn:
@@ -229,6 +219,68 @@ def _enrich_and_filter(jobs: list[dict], attendance_filter: str = "") -> tuple[l
                 "SELECT id, name, booth_no, attendance FROM companies"
             ).fetchall():
                 comp_by_name[r["name"]] = dict(r)
+    except Exception as e:
+        logger.warning("jobfair companies lookup skipped: %s", e)
+    return comp_by_name
+
+
+def _jobfair_scene_requested() -> bool:
+    """展位、收藏和线上线下计数只在招聘会开关打开且调用方点名该场景时附加。"""
+    if not current_app.config.get("JOBFAIR_ENABLED"):
+        return False
+    scene = (request.args.get("scene") or "").strip().lower()
+    attendance = (request.args.get("attendance") or "").strip()
+    return scene == "jobfair" or attendance in ("online_offline", "online_only")
+
+
+def _verify_jobfair_companies(comp_by_name: dict[str, dict], company_names: Iterable[str]) -> dict[str, dict]:
+    """企业主体甄别（复用 QCC 官方链路）：
+
+    只甄别岗位中出现且已登记参会的企业；「已核实」= 统一社会信用代码
+    非空且登记状态在营。QCC 查不到或不可用一律未核实——不走大模型
+    估测兜底，大模型结果不能作为主体已核实的依据，也不参与优先级。
+    """
+    targets = sorted({(n or "").strip() for n in company_names} & set(comp_by_name.keys()))
+    if not targets:
+        return {}
+    try:
+        from src.credit.jobfair_verify import verify_companies_for_jobfair
+
+        return verify_companies_for_jobfair(targets)
+    except Exception as e:
+        logger.warning("jobfair company verify skipped: %s", e)
+        return {}
+
+
+def _jobfair_priority_sort(jobs: list[dict]) -> list[dict]:
+    """现场优先策略：企查查已核实且线下参会的企业排前，其余保持原序（稳定排序）。"""
+    def _on_site_verified(j: dict) -> bool:
+        return bool(
+            j.get("company_verified")
+            and (j.get("attendance") or "") == "online_offline"
+        )
+
+    return sorted(jobs, key=lambda j: not _on_site_verified(j))
+
+
+def _enrich_and_filter(jobs: list[dict], attendance_filter: str = "") -> tuple[list[dict], dict]:
+    """招聘会富化（T013，US2）：
+
+    1. 按 company 名关联 companies 表 → 补 attendance / booth_no(boothNo) / company_id(companyId)；
+    2. 企业主体甄别（QCC 复用链路）→ 补 company_verified 标注；
+    3. 统计线上线下计数（counts 基于全量富化结果，不受 attendance 筛选影响）；
+    4. 已登录用户补 favorite / applied 状态位（未登录返回 False）；
+    5. attendance 筛选（online_offline | online_only）。
+    """
+    user_id = g.get("user_id")
+    is_guest = g.get("user_tier") == "guest"
+
+    comp_by_name = _jobfair_company_map()
+    favs: set[str] = set()
+    applied: set[str] = set()
+    try:
+        db = _db_local()
+        with db.get_conn() as conn:
             if user_id and not is_guest:
                 for r in conn.execute(
                     """SELECT target_id FROM favorites
@@ -245,10 +297,17 @@ def _enrich_and_filter(jobs: list[dict], attendance_filter: str = "") -> tuple[l
     except Exception as e:
         logger.warning("jobfair enrich lookup skipped: %s", e)
 
+    verification = _verify_jobfair_companies(
+        comp_by_name, (j.get("company") or "" for j in jobs)
+    )
+
     counts = {"online_offline": 0, "online_only": 0}
     enriched: list[dict] = []
-    for j in jobs:
-        comp = comp_by_name.get(j.get("company") or "")
+    for src in jobs:
+        # 复制后再附加招聘会字段，避免改写产品岗位对象（含进程内 MOCK_JOBS）。
+        j = dict(src)
+        company = j.get("company") or ""
+        comp = comp_by_name.get(company)
         attendance = (comp or {}).get("attendance") or ""
         booth = (comp or {}).get("booth_no") or ""
         j["attendance"] = attendance
@@ -256,6 +315,7 @@ def _enrich_and_filter(jobs: list[dict], attendance_filter: str = "") -> tuple[l
         j["boothNo"] = booth
         j["company_id"] = (comp or {}).get("id") or ""
         j["companyId"] = j["company_id"]
+        j["company_verified"] = bool(verification.get(company, {}).get("verified"))
         j["favorite"] = str(j.get("id") or "") in favs
         j["applied"] = str(j.get("id") or "") in applied
         if attendance == "online_only":
@@ -268,7 +328,7 @@ def _enrich_and_filter(jobs: list[dict], attendance_filter: str = "") -> tuple[l
         filtered = [j for j in enriched if j["attendance"] == attendance_filter]
     else:
         filtered = enriched
-    return filtered, counts
+    return _jobfair_priority_sort(filtered), counts
 
 
 def _paginate(items: list[dict]) -> tuple[list[dict], int, int, bool]:
@@ -292,10 +352,13 @@ def _paginate(items: list[dict]) -> tuple[list[dict], int, int, bool]:
 def list_jobs():
     """List available jobs: persisted first, then mock fallback.
 
-    招聘会扩展（T013）：attendance 筛选 + 线上线下计数 + favorite/applied 状态位 + 分页。
+    默认保持产品岗位列表。scene=jobfair 或 attendance 筛选才做招聘会富化。
     """
     persisted = _get_persisted_jobs()
     source = persisted if persisted else _fallback_jobs()
+
+    if not _jobfair_scene_requested():
+        return jsonify(jobs=source, total=len(source))
 
     attendance = (request.args.get("attendance") or "").strip()
     filtered, counts = _enrich_and_filter(source, attendance)
@@ -464,6 +527,40 @@ def parse_job():
     return jsonify(parsed=parsed, job_id=job_id, markdown=text)
 
 
+def _jobfair_match_requested(data: dict) -> bool:
+    """POST /match 的招聘会场景判定（body.scene；默认匹配不进这条路径）。"""
+    if not current_app.config.get("JOBFAIR_ENABLED"):
+        return False
+    return (data.get("scene") or "").strip().lower() == "jobfair"
+
+
+def _apply_jobfair_match_priority(matches: list[dict]) -> list[dict]:
+    """招聘会匹配的现场优先策略（只标注 + 稳定重排，不改写分数）。
+
+    企查查已核实（统一社会信用代码非空且在营）且线下参会的企业排前；
+    未核实、纯线上或查不到的一律保持管线原序，不抬优先级。
+    """
+    comp_by_name = _jobfair_company_map()
+    verification = _verify_jobfair_companies(
+        comp_by_name, (m.get("company") or "" for m in matches)
+    )
+
+    def _on_site_verified(match: dict) -> bool:
+        company = match.get("company") or ""
+        comp = comp_by_name.get(company)
+        verified = bool(verification.get(company, {}).get("verified"))
+        on_site = (comp or {}).get("attendance") == "online_offline"
+        return verified and on_site
+
+    for m in matches:
+        company = m.get("company") or ""
+        comp = comp_by_name.get(company)
+        m["company_verified"] = bool(verification.get(company, {}).get("verified"))
+        m["on_site"] = (comp or {}).get("attendance") == "online_offline"
+        m["on_site_priority"] = _on_site_verified(m)
+    return sorted(matches, key=lambda m: not _on_site_verified(m))
+
+
 @jobs_bp.route("/match", methods=["POST"])
 @optional_auth
 @require_consent("jobseeker_core")
@@ -474,6 +571,7 @@ def job_match():
       - resume_text:        resume content (required)
       - job_id:             optional — match against a single persisted job
       - job_description:    optional — match against ad-hoc job text
+      - scene:              optional — "jobfair" 开启现场优先策略（需 JOBFAIR_ENABLED）
     """
     data = request.get_json() or {}
     resume_text = data.get("resume_text", "").strip()
@@ -558,6 +656,10 @@ def job_match():
             except Exception as e:
                 logger.warning("timeline: match_scan skipped for %s: %s", user_id, e)
 
+        # 招聘会现场优先：仅 scene=jobfair 且开关打开时标注并重排，分数不动。
+        if matches and _jobfair_match_requested(data):
+            matches = _apply_jobfair_match_priority(matches)
+
         return jsonify(matches=matches, total_evaluated=total)
     except Exception as e:
         logger.error(f"Job match failed: {e}")
@@ -583,9 +685,7 @@ def search_jobs():
     """
     q = (request.args.get("q") or "").strip().lower()
     location = (request.args.get("location") or "").strip().lower()
-    attendance = (request.args.get("attendance") or "").strip()
-    if not q and not location and not attendance:
-        # No filter → return all
+    if not _jobfair_scene_requested() and not q and not location:
         return list_jobs()
 
     persisted = _get_persisted_jobs()
@@ -608,6 +708,10 @@ def search_jobs():
         if matches:
             filtered.append(j)
 
+    if not _jobfair_scene_requested():
+        return jsonify(jobs=filtered, total=len(filtered))
+
+    attendance = (request.args.get("attendance") or "").strip()
     enriched, counts = _enrich_and_filter(filtered, attendance)
     sliced, page, page_size, has_more = _paginate(enriched)
     return jsonify(

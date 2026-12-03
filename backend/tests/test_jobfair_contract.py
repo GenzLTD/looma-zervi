@@ -190,10 +190,16 @@ def test_jobs_list_and_search_attendance_contract(client):
     _, headers, _ = _register(client, "jobs-att@test.com")
     _grant(client, headers)
 
-    resp = client.get("/v1/jobs/list", headers=headers)
+    plain = client.get("/v1/jobs/list", headers=headers)
+    assert plain.status_code == 200
+    plain_body = plain.get_json()
+    assert plain_body["jobs"], "fallback/seeded jobs must be present in CN deploy"
+    assert "counts" not in plain_body
+    assert "attendance" not in plain_body["jobs"][0]
+
+    resp = client.get("/v1/jobs/list", headers=headers, query_string={"scene": "jobfair"})
     assert resp.status_code == 200
     body = resp.get_json()
-    assert body["jobs"], "fallback/seeded jobs must be present in CN deploy"
     assert "counts" in body and "total" in body
     for job in body["jobs"]:
         assert "attendance" in job

@@ -812,6 +812,7 @@ CREATE TABLE appointment_sessions (
     booked_count INTEGER NOT NULL DEFAULT 0,
     deadline     TEXT,                         -- 截止时间，NULL 表示不截止
     status       TEXT DEFAULT 'open',          -- open | closed
+    event_id     TEXT,                         -- 所属招聘会；空表示未挂到任何一场
     created_at   TEXT DEFAULT (datetime('now'))
 );
 
@@ -851,4 +852,35 @@ CREATE TABLE feedback (
     content    TEXT NOT NULL,
     created_at TEXT DEFAULT (datetime('now')),
     FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+-- 招聘会角色按「一场活动」授予，不写入 users.role。
+CREATE TABLE jobfair_events (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    status     TEXT DEFAULT 'draft',           -- draft | open | closed
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE jobfair_event_members (
+    id         TEXT PRIMARY KEY,
+    event_id   TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    role       TEXT NOT NULL,                  -- organizer | exhibitor | jobseeker
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (event_id) REFERENCES jobfair_events(id),
+    FOREIGN KEY (user_id) REFERENCES users(id),
+    UNIQUE(event_id, user_id)
+);
+
+-- 参会企业按「一场活动」登记：主办方把 companies 挂到本场，
+-- 会前适配评估（fit）以这张表圈定企业/岗位范围，不污染 companies 主表。
+CREATE TABLE jobfair_event_companies (
+    id         TEXT PRIMARY KEY,
+    event_id   TEXT NOT NULL,
+    company_id TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (event_id) REFERENCES jobfair_events(id),
+    FOREIGN KEY (company_id) REFERENCES companies(id),
+    UNIQUE(event_id, company_id)
 );

@@ -1,0 +1,113 @@
+"""招聘会开关与按场角色：默认不进入主产品路径，证件号只给本场主办方。"""
+from __future__ import annotations
+
+import os
+import tempfile
+
+from src.app import create_app
+
+
+def _register(client, email: str):
+    resp = client.post(
+        "/v1/auth/register",
+        json={"email": email, "password": "password123", "name": email.split("@")[0]},
+    )
+    assert resp.status_code == 201, resp.get_json()
+    data = resp.get_json()
+    return data["user"]["id"], {"Authorization": f"Bearer {data['access_token']}"}
+
+
+def test_disabled_jobfair_leaves_product_routes(monkeypatch):
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    monkeypatch.setenv("DATABASE_PATH", path)
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("WECHAT_DEV_MODE", "true")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "skip")
+    monkeypatch.setenv("PAYMENT_STUB_MODE", "true")
+    monkeypatch.setenv("THOMAS_CORE_MODE", "inprocess")
+    monkeypatch.setenv("JOBFAIR_ENABLED", "false")
+    application = create_app("testing")
+    client = application.test_client()
+
+    assert client.post("/v1/auth/sms/send-code", json={"phone": "13800001111"}).status_code == 404
+    assert client.get("/v1/companies").status_code == 404
+    assert client.post("/v1/jobfair/events", json={"name": "南粤"}).status_code == 404
+
+    listed = client.get("/v1/jobs/list")
+    assert listed.status_code == 200
+    body = listed.get_json()
+    assert "counts" not in body
+    assert body["jobs"]
+    assert "attendance" not in body["jobs"][0]
+    os.unlink(path)
+
+
+def test_organizer_roster_is_the_only_id_number_list(client):
+    organizer_id, organizer_headers = _register(client, "fair-organizer@test.com")
+    seeker_id, seeker_headers = _register(client, "fair-seeker@test.com")
+    grant = client.post(
+        "/v1/compliance/consent/grant",
+        headers=seeker_headers,
+        json={"scope": "jobseeker_core"},
+    )
+    assert grant.status_code == 200, grant.get_json()
+
+    created = client.post("/v1/jobfair/events", headers=organizer_headers, json={"name": "南粤一场"})
+    assert created.status_code == 201, created.get_json()
+    event_id = created.get_json()["event"]["id"]
+    assert created.get_json()["event"]["role"] == "organizer"
+
+    sessions = client.get("/v1/appointments/sessions", headers=seeker_headers)
+    assert sessions.status_code == 200, sessions.get_json()
+    session_id = sessions.get_json()["sessions"][0]["id"]
+
+    attached = client.post(
+        f"/v1/jobfair/events/{event_id}/sessions/{session_id}",
+        headers=organizer_headers,
+    )
+    assert attached.status_code == 200, attached.get_json()
+
+    booked = client.post(
+        "/v1/appointments",
+        headers=seeker_headers,
+        json={
+            "role": "candidate",
+            "phone": "13800002222",
+            "name": "求职者",
+            "id_type": "id_card",
+            "id_number": "440301199001011234",
+            "session_id": session_id,
+        },
+    )
+    assert booked.status_code == 201, booked.get_json()
+
+    denied = client.get(f"/v1/jobfair/events/{event_id}/appointments", headers=seeker_headers)
+    assert denied.status_code == 403
+
+    # 求职者看不到别人的名册；自己的 /mine 仍只含自己的记录。
+    mine = client.get("/v1/appointments/mine", headers=seeker_headers)
+    assert mine.status_code == 200
+    own = mine.get_json()["appointments"]
+    assert len(own) == 1
+    assert own[0]["id_number"] == "440301199001011234"
+
+    roster = client.get(f"/v1/jobfair/events/{event_id}/appointments", headers=organizer_headers)
+    assert roster.status_code == 200, roster.get_json()
+    rows = roster.get_json()["appointments"]
+    assert len(rows) == 1
+    assert rows[0]["id_number"] == "440301199001011234"
+    assert rows[0]["user_id"] != organizer_id
+
+    granted = client.post(
+        f"/v1/jobfair/events/{event_id}/members",
+        headers=organizer_headers,
+        json={"user_id": seeker_id, "role": "jobseeker"},
+    )
+    assert granted.status_code == 200, granted.get_json()
+    assert granted.get_json()["role"] == "jobseeker"
+
+    still_denied = client.get(
+        f"/v1/jobfair/events/{event_id}/appointments", headers=seeker_headers
+    )
+    assert still_denied.status_code == 403

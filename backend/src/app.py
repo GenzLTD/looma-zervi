@@ -339,13 +339,22 @@ def create_app(env="development"):
     app.register_blueprint(card_bp, url_prefix="/v1")  # HarmonyOS Cards (/v1/card/*)
     app.register_blueprint(driver_content_bp, url_prefix="/v1/driver")  # 多租户内容
     app.register_blueprint(signal_content_bp, url_prefix="/v1")  # 通道 B：/v1/signals/content
-    app.register_blueprint(sms_auth_bp, url_prefix="/v1/auth/sms")  # 招聘会：短信验证码登录
-    app.register_blueprint(company_bp, url_prefix="/v1/companies")  # 招聘会：参会企业
-    app.register_blueprint(online_resume_bp, url_prefix="/v1/resume")  # 招聘会：在线简历（/v1/resume/online）
-    app.register_blueprint(appointment_bp, url_prefix="/v1/appointments")  # 招聘会：参会预约（T022）
-    app.register_blueprint(favorite_bp, url_prefix="/v1/favorites")  # 招聘会：收藏（T026）
-    app.register_blueprint(service_record_bp, url_prefix="/v1")  # 招聘会：个人服务记录（T027）
-    app.register_blueprint(feedback_bp, url_prefix="/v1")  # 招聘会：意见反馈（T027）
+    # 招聘会蓝图默认不挂。JOBFAIR_ENABLED 打开后才注册，避免短信登录、
+    # 参会企业和在线简历进入主产品的常开路径。
+    if app.config.get("JOBFAIR_ENABLED"):
+        from src.api.routes.jobfair_event_routes import jobfair_event_bp
+
+        app.register_blueprint(sms_auth_bp, url_prefix="/v1/auth/sms")
+        app.register_blueprint(company_bp, url_prefix="/v1/companies")
+        app.register_blueprint(online_resume_bp, url_prefix="/v1/resume")
+        app.register_blueprint(appointment_bp, url_prefix="/v1/appointments")
+        app.register_blueprint(favorite_bp, url_prefix="/v1/favorites")
+        app.register_blueprint(service_record_bp, url_prefix="/v1")
+        app.register_blueprint(feedback_bp, url_prefix="/v1")
+        app.register_blueprint(jobfair_event_bp, url_prefix="/v1/jobfair")
+        app.logger.info("[jobfair] enabled")
+    else:
+        app.logger.info("[jobfair] disabled")
 
     # --- Health check ---
     @app.route("/health", methods=["GET"])

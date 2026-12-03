@@ -1,0 +1,458 @@
+"""
+招聘会按场次授权。角色写在 jobfair_event_members，不写 users.role。
+
+Endpoints (url_prefix=/v1/jobfair):
+  POST /events                         开办一场；调用者成为 organizer
+  POST /events/<event_id>/members      organizer 授予 exhibitor / jobseeker / organizer
+  POST /events/<event_id>/sessions/<session_id>
+                                       把已有预约场次挂到这场
+  POST /events/<event_id>/companies    organizer 把参会企业登记到本场
+  GET  /events/<event_id>/appointments organizer 读取报名，含证件号
+  POST /events/<event_id>/fit          会前适配评估（决策层）：
+                                       简历/技能画像 vs 本场已登记企业 + 已发布 JD，
+                                       回答「值不值得去」，与预约无关
+"""
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+
+from flask import Blueprint, current_app, g, jsonify, request
+
+from src.thomas_core.auth.decorators import require_auth
+from src.thomas_core.compliance.consent import require_consent
+
+logger = logging.getLogger("looma.jobfair_event")
+jobfair_event_bp = Blueprint("jobfair_event", __name__)
+
+MEMBER_ROLES = ("organizer", "exhibitor", "jobseeker")
+
+# ── 会前适配评估的本地打分（不走 LLM，保持轻量可反复调用） ──
+# 词元化：拉丁/数字技术词（React、K8s、Python3）原样；中文按相邻二元组（前端/算法类词可命中）。
+_LATIN_TOKEN_RE = re.compile(r"[A-Za-z0-9+#._/-]{2,}")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
+_MAX_RESUME_TEXT = 8000
+_TOP_JOBS_LIMIT = 3
+_MATCHED_KEYWORDS_LIMIT = 20
+
+
+def _fit_tokens(text: str) -> set[str]:
+    """把文本词元化：拉丁词 + 中文二元组（小写归一）。"""
+    tokens: set[str] = set()
+    for m in _LATIN_TOKEN_RE.finditer(text or ""):
+        tokens.add(m.group(0).lower())
+    for seg in _CJK_RE.findall(text or ""):
+        for i in range(len(seg) - 1):
+            tokens.add(seg[i : i + 2])
+    return tokens
+
+
+def _overlap_pct(resume_tokens: set[str], jd_tokens: set[str]) -> tuple[int, list[str]]:
+    """简历词元对 JD 词元的覆盖率（0-100）+ 命中词元列表。"""
+    if not jd_tokens:
+        return 0, []
+    common = resume_tokens & jd_tokens
+    pct = min(100, int(len(common) * 100 / len(jd_tokens)))
+    return pct, sorted(common)
+
+
+def _db():
+    from src.db.manager import DatabaseManager
+
+    db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
+    return DatabaseManager(db_path)
+
+
+def _can_open_event() -> bool:
+    if g.get("user_role") == "admin":
+        return True
+    flask_env = (current_app.config.get("FLASK_ENV") or "").lower()
+    return flask_env in ("development", "testing")
+
+
+def _member_role(conn, event_id: str, user_id: str) -> str | None:
+    row = conn.execute(
+        """SELECT role FROM jobfair_event_members
+           WHERE event_id = ? AND user_id = ?""",
+        (event_id, user_id),
+    ).fetchone()
+    return row["role"] if row else None
+
+
+@jobfair_event_bp.route("/events", methods=["POST"])
+@require_auth
+def create_event():
+    """开办一场招聘会。生产环境只允许 admin；调用者成为该场 organizer。"""
+    if not _can_open_event():
+        return jsonify(error="forbidden", message="只有管理员可以开办招聘会"), 403
+
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()
+    if not name:
+        return jsonify(error="bad_request", message="请填写招聘会名称"), 400
+
+    event_id = str(uuid.uuid4())
+    member_id = str(uuid.uuid4())
+    user_id = str(g.user_id)
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            conn.execute(
+                "INSERT INTO jobfair_events (id, name, status) VALUES (?, ?, 'open')",
+                (event_id, name),
+            )
+            conn.execute(
+                """INSERT INTO jobfair_event_members (id, event_id, user_id, role)
+                   VALUES (?, ?, ?, 'organizer')""",
+                (member_id, event_id, user_id),
+            )
+    except Exception as e:
+        logger.error("jobfair create event failed: %s", e)
+        return jsonify(error="db_error", message="开办招聘会失败"), 500
+
+    return jsonify(event={"id": event_id, "name": name, "status": "open", "role": "organizer"}), 201
+
+
+@jobfair_event_bp.route("/events/<event_id>/members", methods=["POST"])
+@require_auth
+def grant_member(event_id: str):
+    """主办方授予本场角色。不修改 users.role。"""
+    data = request.get_json(silent=True) or {}
+    target_id = str(data.get("user_id") or "").strip()
+    role = str(data.get("role") or "").strip()
+    if not target_id or role not in MEMBER_ROLES:
+        return jsonify(error="bad_request", message="需要 user_id，以及 organizer、exhibitor 或 jobseeker"), 400
+
+    actor = str(g.user_id)
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            event = conn.execute(
+                "SELECT id FROM jobfair_events WHERE id = ?", (event_id,)
+            ).fetchone()
+            if not event:
+                return jsonify(error="not_found", message="招聘会不存在"), 404
+            actor_role = _member_role(conn, event_id, actor)
+            if actor_role != "organizer" and g.get("user_role") != "admin":
+                return jsonify(error="forbidden", message="只有本场主办方可以授予角色"), 403
+            conn.execute(
+                """INSERT INTO jobfair_event_members (id, event_id, user_id, role)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(event_id, user_id) DO UPDATE SET role = excluded.role""",
+                (str(uuid.uuid4()), event_id, target_id, role),
+            )
+    except Exception as e:
+        logger.error("jobfair grant member failed: %s", e)
+        return jsonify(error="db_error", message="授予角色失败"), 500
+
+    return jsonify(event_id=event_id, user_id=target_id, role=role)
+
+
+@jobfair_event_bp.route("/events/<event_id>/sessions/<session_id>", methods=["POST"])
+@require_auth
+def attach_session(event_id: str, session_id: str):
+    """把预约场次挂到这场。未挂靠的场次不会出现在主办方名册里。"""
+    actor = str(g.user_id)
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            actor_role = _member_role(conn, event_id, actor)
+            if actor_role != "organizer" and g.get("user_role") != "admin":
+                return jsonify(error="forbidden", message="只有本场主办方可以挂靠场次"), 403
+            cur = conn.execute(
+                "UPDATE appointment_sessions SET event_id = ? WHERE id = ?",
+                (event_id, session_id),
+            )
+            if cur.rowcount == 0:
+                return jsonify(error="not_found", message="预约场次不存在"), 404
+    except Exception as e:
+        logger.error("jobfair attach session failed: %s", e)
+        return jsonify(error="db_error", message="挂靠场次失败"), 500
+    return jsonify(event_id=event_id, session_id=session_id)
+
+
+@jobfair_event_bp.route("/events/<event_id>/appointments", methods=["GET"])
+@require_auth
+def list_event_appointments(event_id: str):
+    """证件号只返回给本场 organizer。求职者读自己的预约仍走 /v1/appointments/mine。"""
+    actor = str(g.user_id)
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            actor_role = _member_role(conn, event_id, actor)
+            if actor_role != "organizer" and g.get("user_role") != "admin":
+                return jsonify(error="forbidden", message="只有本场主办方可以查看报名证件号"), 403
+            rows = conn.execute(
+                """SELECT a.id, a.user_id, a.role, a.phone, a.name, a.id_type, a.id_number,
+                          a.city, a.session_id, a.submitted_at
+                   FROM appointment_records a
+                   JOIN appointment_sessions s ON s.id = a.session_id
+                   WHERE s.event_id = ?
+                   ORDER BY a.submitted_at DESC
+                   LIMIT 200""",
+                (event_id,),
+            ).fetchall()
+    except Exception as e:
+        logger.error("jobfair roster failed: %s", e)
+        return jsonify(error="db_error", message="报名名册读取失败"), 500
+
+    return jsonify(appointments=[dict(r) for r in rows], total=len(rows))
+
+
+@jobfair_event_bp.route("/events/<event_id>/companies", methods=["POST"])
+@require_auth
+def attach_companies(event_id: str):
+    """主办方把参会企业登记到本场（幂等）。
+
+    Body: { "company_id": "..." } 或 { "company_ids": ["...", ...] }。
+    企业须已存在于 companies 表；登记关系写 jobfair_event_companies，
+    不改 companies 主表。fit 评估以此圈定本场企业/岗位范围。
+    """
+    data = request.get_json(silent=True) or {}
+    company_ids: list[str] = []
+    raw_single = str(data.get("company_id") or "").strip()
+    if raw_single:
+        company_ids.append(raw_single)
+    raw_list = data.get("company_ids")
+    if isinstance(raw_list, list):
+        for cid in raw_list:
+            cid = str(cid or "").strip()
+            if cid and cid not in company_ids:
+                company_ids.append(cid)
+    if not company_ids:
+        return jsonify(error="bad_request", message="需要 company_id 或 company_ids"), 400
+
+    actor = str(g.user_id)
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            actor_role = _member_role(conn, event_id, actor)
+            if actor_role != "organizer" and g.get("user_role") != "admin":
+                return jsonify(error="forbidden", message="只有本场主办方可以登记参会企业"), 403
+
+            placeholders = ",".join("?" for _ in company_ids)
+            found = {
+                r["id"]
+                for r in conn.execute(
+                    f"SELECT id FROM companies WHERE id IN ({placeholders})",
+                    tuple(company_ids),
+                ).fetchall()
+            }
+            missing = [cid for cid in company_ids if cid not in found]
+            if missing:
+                return jsonify(
+                    error="not_found",
+                    message=f"企业不存在：{', '.join(missing[:5])}",
+                ), 404
+
+            attached = 0
+            for cid in company_ids:
+                cur = conn.execute(
+                    """INSERT OR IGNORE INTO jobfair_event_companies (id, event_id, company_id)
+                       VALUES (?, ?, ?)""",
+                    (str(uuid.uuid4()), event_id, cid),
+                )
+                attached += cur.rowcount
+    except Exception as e:
+        logger.error("jobfair attach companies failed: %s", e)
+        return jsonify(error="db_error", message="登记参会企业失败"), 500
+
+    total = len(company_ids)
+    logger.info("jobfair companies attached event=%s requested=%s new=%s", event_id, total, attached)
+    return jsonify(event_id=event_id, requested=total, attached=attached)
+
+
+def _load_event_companies(conn, event_id: str) -> list[dict]:
+    """本场已登记企业（含行业），按登记顺序。"""
+    rows = conn.execute(
+        """SELECT c.id, c.name, c.booth_no, c.industry, c.city, c.attendance
+           FROM jobfair_event_companies ec
+           JOIN companies c ON c.id = ec.company_id
+           WHERE ec.event_id = ?
+           ORDER BY ec.created_at""",
+        (event_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _load_event_jobs(event_companies: list[dict]) -> list[dict]:
+    """本场已发布岗位：持久化岗位中企业名命中本场登记企业（现拿现算）。"""
+    names = {c["name"] for c in event_companies}
+    if not names:
+        return []
+    try:
+        from src.api.routes.jobs_routes import _get_persisted_jobs
+
+        return [j for j in _get_persisted_jobs() if (j.get("company") or "") in names]
+    except Exception as e:
+        logger.warning("jobfair fit: load event jobs skipped: %s", e)
+        return []
+
+
+def _resolve_fit_resume(data: dict, user_id: str) -> tuple[str, str]:
+    """解析评估用简历文本：显式文本 > 指定附件 > 在线简历 > 最新附件。
+
+    返回 (text, source)；source: provided | attachment | online；无简历返回 ("", "")。
+    """
+    explicit = str(data.get("resume_text") or "").strip()[:_MAX_RESUME_TEXT]
+    if explicit:
+        return explicit, "provided"
+
+    from src.api.routes.online_resume_routes import (
+        _load_attachment_resume_text,
+        _load_online_resume_text,
+    )
+
+    resume_id = str(data.get("resume_id") or "").strip()
+    if resume_id:
+        text, _title = _load_attachment_resume_text(user_id, resume_id)
+        if text.strip():
+            return text[:_MAX_RESUME_TEXT], "attachment"
+
+    text = _load_online_resume_text(user_id)
+    if text.strip():
+        return text[:_MAX_RESUME_TEXT], "online"
+
+    text, _title = _load_attachment_resume_text(user_id, "")
+    if text.strip():
+        return text[:_MAX_RESUME_TEXT], "attachment"
+    return "", ""
+
+
+@jobfair_event_bp.route("/events/<event_id>/fit", methods=["POST"])
+@require_auth
+@require_consent("jobseeker_core")
+def event_fit(event_id: str):
+    """会前适配评估（决策层）：我的能力/技能和这场匹不匹配，决定是否关注。
+
+    Body 可选: { "resume_text": "...", "resume_id": "..." }；
+    缺省时按 在线简历 → 最新附件简历 兜底。
+
+    数据源：本场已登记企业（jobfair_event_companies，行业分布）+
+    本场已发布 JD（企业名命中本场登记企业的持久化岗位，现拿现算）。
+
+    本地词元重合打分（不走 LLM、不耗配额、可反复调用）；
+    企业未登记 / 岗位未发布时返回对应阶段性结论，不报错。
+    """
+    data = request.get_json(silent=True) or {}
+    user_id = str(g.user_id)
+
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            event = conn.execute(
+                "SELECT id, name, status FROM jobfair_events WHERE id = ?", (event_id,)
+            ).fetchone()
+            if not event:
+                return jsonify(error="not_found", message="招聘会不存在"), 404
+            if dict(event)["status"] == "closed":
+                return jsonify(error="forbidden", message="招聘会已结束"), 403
+            event_companies = _load_event_companies(conn, event_id)
+    except Exception as e:
+        logger.error("jobfair fit event load failed: %s", e)
+        return jsonify(error="db_error", message="招聘会读取失败"), 500
+
+    event_dict = dict(event)
+    companies_registered = len(event_companies)
+    if companies_registered == 0:
+        return jsonify(
+            event={"id": event_id, "name": event_dict["name"], "status": event_dict["status"]},
+            companies_registered=0,
+            industries=[],
+            jobs_published=0,
+            verdict="no_exhibitors",
+            message="本场尚未登记参会企业，暂无法评估",
+        )
+
+    # 行业分布（未标注行业的单列一类，不丢失计数）。
+    industry_counter: dict[str, int] = {}
+    for c in event_companies:
+        key = (c.get("industry") or "").strip() or "未标注"
+        industry_counter[key] = industry_counter.get(key, 0) + 1
+    industries = [
+        {"industry": k, "count": v}
+        for k, v in sorted(industry_counter.items(), key=lambda kv: -kv[1])
+    ]
+
+    event_jobs = _load_event_jobs(event_companies)
+    jobs_published = len(event_jobs)
+
+    if jobs_published == 0:
+        return jsonify(
+            event={"id": event_id, "name": event_dict["name"], "status": event_dict["status"]},
+            companies_registered=companies_registered,
+            industries=industries,
+            jobs_published=0,
+            verdict="jobs_pending",
+            message=(
+                f"本场已登记 {companies_registered} 家企业（{len(industries)} 类行业），"
+                "岗位尚未发布，暂无法计算技能重合度"
+            ),
+        )
+
+    resume_text, resume_source = _resolve_fit_resume(data, user_id)
+    if not resume_text:
+        return jsonify(
+            error="empty_resume",
+            message="简历内容为空，请先完善在线简历或上传附件简历后再评估",
+        ), 422
+
+    resume_tokens = _fit_tokens(resume_text)
+    scored: list[dict] = []
+    for job in event_jobs:
+        jd_tokens = _fit_tokens(
+            f"{job.get('title') or ''} {job.get('description') or ''}"
+        )
+        pct, matched = _overlap_pct(resume_tokens, jd_tokens)
+        scored.append({"job": job, "pct": pct, "matched": matched})
+
+    scored.sort(key=lambda s: (-s["pct"], str(s["job"].get("id") or "")))
+    best = scored[0]
+    skill_overlap_pct = best["pct"]
+    matched_keywords: list[str] = []
+    for token in best["matched"]:
+        if token not in matched_keywords:
+            matched_keywords.append(token)
+        if len(matched_keywords) >= _MATCHED_KEYWORDS_LIMIT:
+            break
+
+    if skill_overlap_pct >= 60:
+        verdict = "recommended"
+        advice = "建议关注"
+    elif skill_overlap_pct >= 30:
+        verdict = "worth_watch"
+        advice = "可以关注"
+    else:
+        verdict = "low_fit"
+        advice = "适配度一般"
+
+    top_jobs = [
+        {
+            "job_id": s["job"].get("id") or "",
+            "title": s["job"].get("title") or "",
+            "company": s["job"].get("company") or "",
+            "overlap_pct": s["pct"],
+        }
+        for s in scored[:_TOP_JOBS_LIMIT]
+    ]
+
+    logger.info(
+        "jobfair fit event=%s user=%s companies=%s jobs=%s overlap=%s verdict=%s",
+        event_id, user_id, companies_registered, jobs_published, skill_overlap_pct, verdict,
+    )
+    return jsonify(
+        event={"id": event_id, "name": event_dict["name"], "status": event_dict["status"]},
+        companies_registered=companies_registered,
+        industries=industries,
+        jobs_published=jobs_published,
+        resume_source=resume_source,
+        skill_overlap_pct=skill_overlap_pct,
+        matched_keywords=matched_keywords,
+        top_jobs=top_jobs,
+        verdict=verdict,
+        message=(
+            f"本场已登记 {companies_registered} 家企业、{jobs_published} 个岗位，"
+            f"与您技能重合度 {skill_overlap_pct}%，{advice}"
+        ),
+    )

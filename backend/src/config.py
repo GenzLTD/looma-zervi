@@ -205,6 +205,9 @@ class Config:
     # Payment — stub mode disables real payment (dev default on)
     PAYMENT_STUB_MODE = os.getenv("PAYMENT_STUB_MODE", "true").lower() == "true"
 
+    # 招聘会是一场活动的可选场景，默认关闭，避免改写岗位列表、登录和首页。
+    JOBFAIR_ENABLED = os.getenv("JOBFAIR_ENABLED", "false").lower() in ("1", "true", "yes", "on")
+
     # WeChat Pay API v3 (生产环境）
     WECHAT_MCHID = os.getenv("WECHAT_MCHID", "")
     WECHAT_API_V3_KEY = os.getenv("WECHAT_API_V3_KEY", "")
@@ -362,6 +365,9 @@ def _refresh_config():
     Config.PSYCHOLOGY_API_TYPE = os.getenv("PSYCHOLOGY_API_TYPE", "local")
     Config.SENTINO_API_KEY = os.getenv("SENTINO_API_KEY", "")
     Config.PAYMENT_STUB_MODE = os.getenv("PAYMENT_STUB_MODE", "true").lower() == "true"
+    Config.JOBFAIR_ENABLED = os.getenv("JOBFAIR_ENABLED", "false").lower() in (
+        "1", "true", "yes", "on",
+    )
     Config.WECHAT_MCHID = os.getenv("WECHAT_MCHID", "")
     Config.WECHAT_API_V3_KEY = os.getenv("WECHAT_API_V3_KEY", "")
     Config.WECHAT_SERIAL_NO = os.getenv("WECHAT_SERIAL_NO", "")

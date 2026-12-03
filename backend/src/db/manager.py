@@ -1181,6 +1181,16 @@ class DatabaseManager(CoreDB):
                         "Pre-migration ALTER TABLE users ADD COLUMN email_hash failed: %s", e
                     )
             conn.executescript(SCHEMA_SQL)
+            # 旧库的 appointment_sessions 没有 event_id；CREATE IF NOT EXISTS 不会补列。
+            try:
+                conn.execute(
+                    "ALTER TABLE appointment_sessions ADD COLUMN event_id TEXT"
+                )
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e) and "no such table" not in str(e):
+                    logger.warning(
+                        "Migration ALTER appointment_sessions.event_id failed: %s", e
+                    )
             conn.execute(
                 """INSERT OR IGNORE INTO invite_redemptions (id, code, used_by, used_at)
                    SELECT lower(hex(randomblob(16))), code, used_by, used_at

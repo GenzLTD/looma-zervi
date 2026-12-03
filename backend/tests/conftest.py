@@ -41,6 +41,8 @@ def app():
     # core HTTP port (:5300) and 502s every test when no core is running.
     # Tests always run the core in-process.
     os.environ["THOMAS_CORE_MODE"] = "inprocess"
+    # 招聘会契约测试需要蓝图；产品默认仍是关闭，见 JOBFAIR_ENABLED。
+    os.environ["JOBFAIR_ENABLED"] = "true"
     for _k in (
         "WECHAT_MCHID",
         "WECHAT_APPID",
