@@ -208,6 +208,10 @@ class Config:
     # 招聘会是一场活动的可选场景，默认关闭，避免改写岗位列表、登录和首页。
     JOBFAIR_ENABLED = os.getenv("JOBFAIR_ENABLED", "false").lower() in ("1", "true", "yes", "on")
 
+    # 时间线外部行为信号（G-P2，external_signal 属契约 phase1_stub）：
+    # 默认关闭，显式开启后才允许 bridge/external 写入 IDE 会话密度信号。
+    EXTERNAL_SIGNAL_ENABLED = os.getenv("EXTERNAL_SIGNAL_ENABLED", "false").lower() in ("1", "true", "yes", "on")
+
     # WeChat Pay API v3 (生产环境）
     WECHAT_MCHID = os.getenv("WECHAT_MCHID", "")
     WECHAT_API_V3_KEY = os.getenv("WECHAT_API_V3_KEY", "")
@@ -366,6 +370,9 @@ def _refresh_config():
     Config.SENTINO_API_KEY = os.getenv("SENTINO_API_KEY", "")
     Config.PAYMENT_STUB_MODE = os.getenv("PAYMENT_STUB_MODE", "true").lower() == "true"
     Config.JOBFAIR_ENABLED = os.getenv("JOBFAIR_ENABLED", "false").lower() in (
+        "1", "true", "yes", "on",
+    )
+    Config.EXTERNAL_SIGNAL_ENABLED = os.getenv("EXTERNAL_SIGNAL_ENABLED", "false").lower() in (
         "1", "true", "yes", "on",
     )
     Config.WECHAT_MCHID = os.getenv("WECHAT_MCHID", "")
