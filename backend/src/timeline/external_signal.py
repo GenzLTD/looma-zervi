@@ -26,8 +26,23 @@ logger = logging.getLogger("looma.timeline.external")
 # external 置信度必须低于自评（manual self_report=0.45）
 EXTERNAL_CONFIDENCE = 0.4
 
-# bridge 单次最多接受的会话元数据条数（防误传整段对话）
+# bridge 单次最多接受的会话元数据条数（防误传整段对话）；超限拒绝而非截断
 MAX_BRIDGE_SESSIONS = 5000
+
+_TRUTHY = ("1", "true", "yes", "on")
+
+
+def _as_bool(value: Any) -> bool:
+    """把配置值规整为布尔；字符串走白名单，"false"/"0"/"no" 不算开启。
+
+    config 里可能被塞进字符串（from_mapping/env 加载器未转型），
+    直接 bool("false") 会误判为开，这里统一走白名单解析。
+    """
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in _TRUTHY
 
 
 def external_signal_enabled() -> bool:
@@ -35,11 +50,9 @@ def external_signal_enabled() -> bool:
     try:
         from flask import current_app
 
-        return bool(current_app.config.get("EXTERNAL_SIGNAL_ENABLED"))
+        return _as_bool(current_app.config.get("EXTERNAL_SIGNAL_ENABLED"))
     except RuntimeError:
-        return os.getenv("EXTERNAL_SIGNAL_ENABLED", "false").lower() in (
-            "1", "true", "yes", "on",
-        )
+        return _as_bool(os.getenv("EXTERNAL_SIGNAL_ENABLED"))
 
 
 def _week_start(d: date) -> str:

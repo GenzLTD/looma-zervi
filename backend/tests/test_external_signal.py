@@ -171,6 +171,27 @@ def test_bridge_idempotent_same_weeks(client):
     ext = [e for e in items if e["event_kind"] == "external_signal"]
     assert len(ext) == 1
 
+    # 计数变化后再导入：事件数仍为 1，但 payload 更新为最新计数
+    updated = [
+        {"timestamp": "2026-11-30T09:00:00", "turn_count": 3, "project": "p"},
+        {"timestamp": "2026-12-01T11:00:00", "turn_count": 4, "project": "p"},
+        {"timestamp": "2026-12-02T15:00:00", "turn_count": 5, "project": "q"},
+    ]
+    third = client.post(
+        "/v1/timeline/bridge/external", headers=headers, json={"sessions": updated}
+    )
+    assert third.status_code == 200
+    assert third.get_json()["events_written"] == 1
+
+    items = client.get("/v1/timeline", headers=headers).get_json()["items"]
+    ext = [e for e in items if e["event_kind"] == "external_signal"]
+    assert len(ext) == 1
+    payload = ext[0]["payload"]
+    assert payload["sessions_count"] == 3
+    assert payload["turns_count"] == 12
+    assert payload["active_days"] == 3
+    assert payload["projects_count"] == 2
+
 
 def test_bridge_drops_unexpected_session_keys(client):
     """会话元素里的内容/PII 键一律丢弃，payload 不外带。"""
@@ -210,3 +231,31 @@ def test_record_external_week_density_gated_by_config(client):
          "active_days": 1, "projects_count": 1},
     )
     assert row is None
+
+
+def test_bridge_string_false_config_means_disabled(client):
+    """配置被塞进字符串 "false" 时不得误判为开启（bool("false") 为真的坑）。"""
+    client.application.config["EXTERNAL_SIGNAL_ENABLED"] = "false"
+    _, headers = _register(client, "ext-strfalse@test.com")
+    resp = client.post(
+        "/v1/timeline/bridge/external",
+        headers=headers,
+        json={"sessions": [{"timestamp": "2026-11-30T09:00:00", "turn_count": 5}]},
+    )
+    assert resp.status_code == 403
+    assert resp.get_json()["error"] == "external_signal_disabled"
+
+
+def test_bridge_rejects_over_limit_sessions(client):
+    """超过 MAX_BRIDGE_SESSIONS 显式 413 拒绝，不静默截断。"""
+    from src.timeline.external_signal import MAX_BRIDGE_SESSIONS
+
+    client.application.config["EXTERNAL_SIGNAL_ENABLED"] = True
+    _, headers = _register(client, "ext-limit@test.com")
+    resp = client.post(
+        "/v1/timeline/bridge/external",
+        headers=headers,
+        json={"sessions": [{"turn_count": 1}] * (MAX_BRIDGE_SESSIONS + 1)},
+    )
+    assert resp.status_code == 413
+    assert resp.get_json()["error"] == "too_many_sessions"

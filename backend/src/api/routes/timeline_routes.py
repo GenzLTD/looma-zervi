@@ -182,8 +182,15 @@ def bridge_external_signal():
 
     data = request.get_json() or {}
     raw = data.get("sessions") if isinstance(data.get("sessions"), list) else []
+    # 超上限直接拒绝而不是静默截断——截断会让调用方以为全量入库
+    if len(raw) > MAX_BRIDGE_SESSIONS:
+        return _error(
+            f"sessions 条数 {len(raw)} 超过单次上限 {MAX_BRIDGE_SESSIONS}，请按时间范围分批",
+            "too_many_sessions",
+            413,
+        )
     sessions: list[dict] = []
-    for s in raw[:MAX_BRIDGE_SESSIONS]:
+    for s in raw:
         if not isinstance(s, dict):
             continue
         sessions.append(
