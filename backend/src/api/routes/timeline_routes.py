@@ -13,7 +13,6 @@ from flask import Blueprint, current_app, g, jsonify, request
 from src.thomas_core.auth.decorators import require_auth
 from src.timeline.constants import EVENT_KIND_ALLOW_DUPLICATE, EVENT_KIND_MANUAL
 from src.timeline.events import (
-    compute_growth_stub,
     sanitize_payload,
     serialize_timeline_row,
 )
@@ -135,9 +134,11 @@ def delete_timeline_event(event_id: str):
 @timeline_bp.route("/growth", methods=["GET"])
 @require_auth
 def get_growth():
-    """Minimal growth curve — honest low confidence when sparse."""
+    """Recompute the derived profile from active events. Sparse stays confidence=low."""
+    from src.timeline.derived_profile import recompute_derived_profile
+
     db = _get_db()
-    return jsonify(compute_growth_stub(db, g.user_id))
+    return jsonify(recompute_derived_profile(db, g.user_id))
 
 
 @timeline_bp.route("/bridge/backfill", methods=["POST"])

@@ -1077,6 +1077,20 @@ CREATE INDEX IF NOT EXISTS idx_timeline_user_kind
 CREATE INDEX IF NOT EXISTS idx_timeline_source
     ON timeline_events(source_system, source_ref);
 
+-- Derived profile: recomputed from active timeline events. Not a skill score.
+CREATE TABLE IF NOT EXISTS derived_profiles (
+    user_id                  TEXT PRIMARY KEY,
+    skill_vector_json        TEXT NOT NULL DEFAULT '{}',
+    growth_curve_json        TEXT NOT NULL DEFAULT '[]',
+    motivation_pattern_json  TEXT NOT NULL DEFAULT '{}',
+    data_density             REAL NOT NULL DEFAULT 0,
+    confidence_overall       TEXT NOT NULL DEFAULT 'low',
+    hypothesis_weight        REAL NOT NULL DEFAULT 1.0,
+    computed_at              TEXT NOT NULL,
+    version                  TEXT NOT NULL DEFAULT 'derived_profile_v1',
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
 -- ============================================
 -- Match consensus (PlanetX phase-2 gate)
 -- See 首次星际匹配_子项目接口契约.md · ENGINEERING_CLOSED_LOOP_P0

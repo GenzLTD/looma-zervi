@@ -641,6 +641,20 @@ CREATE TABLE timeline_events (
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
+-- Derived profile: recomputed from active timeline events. Not a skill score.
+CREATE TABLE derived_profiles (
+    user_id                  TEXT PRIMARY KEY,
+    skill_vector_json        TEXT NOT NULL DEFAULT '{}',
+    growth_curve_json        TEXT NOT NULL DEFAULT '[]',
+    motivation_pattern_json  TEXT NOT NULL DEFAULT '{}',
+    data_density             REAL NOT NULL DEFAULT 0,
+    confidence_overall       TEXT NOT NULL DEFAULT 'low',
+    hypothesis_weight        REAL NOT NULL DEFAULT 1.0,
+    computed_at              TEXT NOT NULL,
+    version                  TEXT NOT NULL DEFAULT 'derived_profile_v1',
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
 CREATE TABLE match_consensus (
     id              TEXT PRIMARY KEY,
     fleet_id        TEXT NOT NULL,
