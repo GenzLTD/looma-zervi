@@ -158,6 +158,64 @@ def bridge_backfill():
     )
 
 
+@timeline_bp.route("/bridge/external", methods=["POST"])
+@require_auth
+def bridge_external_signal():
+    """G-P2: IDE 会话元数据 → 周密度 external_signal（需显式开启）。
+
+    Body: {"sessions": [{"timestamp": "ISO", "turn_count": int, "project": str}, ...]}
+    只消费计数与时间戳三个键，其余（对话内容/PII）一律丢弃；
+    输出按 ISO 周聚合，一周一条事件，幂等 upsert 不重复建。
+    """
+    from src.timeline.external_signal import (
+        MAX_BRIDGE_SESSIONS,
+        aggregate_sessions_by_week,
+        external_signal_enabled,
+        import_external_weeks,
+    )
+
+    if not external_signal_enabled():
+        return _error(
+            "external_signal 需显式开启：设置 EXTERNAL_SIGNAL_ENABLED=true",
+            "external_signal_disabled",
+            403,
+        )
+
+    data = request.get_json() or {}
+    raw = data.get("sessions") if isinstance(data.get("sessions"), list) else []
+    # 超上限直接拒绝而不是静默截断——截断会让调用方以为全量入库
+    if len(raw) > MAX_BRIDGE_SESSIONS:
+        return _error(
+            f"sessions 条数 {len(raw)} 超过单次上限 {MAX_BRIDGE_SESSIONS}，请按时间范围分批",
+            "too_many_sessions",
+            413,
+        )
+    sessions: list[dict] = []
+    for s in raw:
+        if not isinstance(s, dict):
+            continue
+        sessions.append(
+            {
+                "timestamp": str(s.get("timestamp") or s.get("first_timestamp") or ""),
+                "turn_count": s.get("turn_count") or 0,
+                "project": str(s.get("project") or ""),
+            }
+        )
+
+    weeks = aggregate_sessions_by_week(sessions)
+    if not weeks:
+        return _error("没有可聚合的会话（缺少有效 timestamp）", "no_valid_sessions", 422)
+
+    db = _get_db()
+    written = import_external_weeks(db, g.user_id, weeks)
+    return jsonify(
+        ok=True,
+        weeks=len(weeks),
+        events_written=written,
+        note="external_signal: weekly density only, no conversation content",
+    )
+
+
 @timeline_bp.route("/export", methods=["GET"])
 @require_auth
 def export_my_data():
