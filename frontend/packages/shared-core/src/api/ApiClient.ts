@@ -284,6 +284,10 @@ export class ApiClient {
     return this.request<T>("PUT", url, data, options);
   }
 
+  async patch<T = any>(url: string, data?: any, options?: RequestOptions): Promise<T> {
+    return this.request<T>("PATCH", url, data, options);
+  }
+
   async delete<T = any>(url: string, params?: Record<string, any>, options?: RequestOptions): Promise<T> {
     return this.request<T>("DELETE", url, undefined, { ...options, params });
   }
