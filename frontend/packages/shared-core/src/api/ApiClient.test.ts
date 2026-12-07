@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { createApiClient } from "./ApiClient";
-import { createReferralApi } from "./createApi";
+import { createReferralApi, createTimelineApi } from "./createApi";
 import { API_ROUTES } from "../constants/routes";
 
 function jsonResponse(data: unknown, status = 200) {
@@ -54,6 +54,25 @@ describe("ApiClient", () => {
     expect(init.headers).toMatchObject({
       Authorization: "Bearer test-jwt",
     });
+  });
+
+  it("supports PATCH for timeline event corrections", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ id: "event-1", summary: "修正后的记录" }),
+    );
+
+    const client = createApiClient({
+      baseURL: "http://127.0.0.1:5200",
+      getToken: () => "test-jwt",
+    });
+    const api = createTimelineApi(client);
+    const result = await api.updateEvent("event-1", { summary: "修正后的记录" });
+
+    expect(result.summary).toBe("修正后的记录");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("/events/event-1");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(String(init.body))).toEqual({ summary: "修正后的记录" });
   });
 
   it("calls onUnauthorized when server returns 401", async () => {

@@ -13,6 +13,13 @@ const KIND_LABEL: Record<string, string> = {
   interaction_log: '对话摘要',
   mission_completed: '任务完成',
   learning_activity: '学习行为',
+  external_signal: '外部行为信号',
+}
+
+const CONFIDENCE_LABEL: Record<string, string> = {
+  low: '数据不足',
+  medium: '初步形成',
+  building: '持续积累中',
 }
 
 const LEGACY_TITLE_REWRITE: Record<string, string> = {
@@ -93,6 +100,9 @@ export default function TimelineScreen() {
   const [saving, setSaving] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState(false)
+  const [view, setView] = useState<'timeline' | 'growth'>('timeline')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editSummary, setEditSummary] = useState('')
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -217,6 +227,30 @@ export default function TimelineScreen() {
     [setToast, reload],
   )
 
+  const handleUpdateEvent = useCallback(
+    async (eventId: string) => {
+      const summary = editSummary.trim()
+      if (!summary) {
+        setToast('修正内容不能为空')
+        return
+      }
+      setSaving(true)
+      try {
+        const api = createTimelineApi(getApiClient())
+        await api.updateEvent(eventId, { summary })
+        setEditingId(null)
+        setEditSummary('')
+        setToast('已修正该记录，旧版本保留在证据链中')
+        await reload()
+      } catch {
+        setToast('修正失败')
+      } finally {
+        setSaving(false)
+      }
+    },
+    [editSummary, setToast, reload],
+  )
+
   return (
     <div>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: 16 }}>
@@ -288,6 +322,111 @@ export default function TimelineScreen() {
         </div>
       )}
 
+      <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
+        <button
+          type="button"
+          onClick={() => setView('timeline')}
+          style={view === 'timeline' ? activeTabStyle : tabStyle}
+        >
+          时间线
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('growth')}
+          style={view === 'growth' ? activeTabStyle : tabStyle}
+        >
+          成长视图
+        </button>
+      </div>
+
+      {view === 'growth' && (
+        <div style={formCard}>
+          <div style={{ fontSize: 11, color: 'var(--px-color-text-muted)', letterSpacing: 0.4, marginBottom: 10 }}>
+            成长视图 · {growth?.version || 'growth-v1'}
+          </div>
+          {loading || !growth ? (
+            <div style={{ fontSize: 12, color: 'var(--px-color-text-muted)' }}>画像加载中…</div>
+          ) : (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                <span style={confidenceBadge}>{CONFIDENCE_LABEL[growth.confidence] || growth.confidence}</span>
+                <span style={{ fontSize: 12, color: 'var(--px-color-text-muted)' }}>
+                  {growth.event_count} 条证据 · {growth.data_density ?? growth.event_count} 密度
+                </span>
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--px-color-text-bright)', lineHeight: 1.6 }}>
+                {growth.message}
+              </div>
+              {growth.confidence === 'low' && (
+                <div style={{ marginTop: 8, fontSize: 12, color: 'rgba(255,200,120,0.85)', lineHeight: 1.55 }}>
+                  数据不足。请继续记录真实行动；这里不会用测评结果编造精确画像。
+                </div>
+              )}
+
+              <div style={{ ...sectionTitle, marginTop: 16 }}>行动密度（按事件计数，不是能力评分）</div>
+              {(growth.growth_curve || []).length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--px-color-text-muted)' }}>暂无月度分布</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {(() => {
+                    const points = growth.growth_curve || []
+                    const max = Math.max(1, ...points.map((p) => p.event_count))
+                    return points.map((p) => (
+                      <div key={p.month} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontSize: 11, color: 'var(--px-color-text-muted)', width: 64 }}>{p.month}</span>
+                        <div style={{ flex: 1, background: 'rgba(255,255,255,0.06)', borderRadius: 6, height: 8 }}>
+                          <div
+                            style={{
+                              width: `${Math.round((p.event_count / max) * 100)}%`,
+                              height: 8,
+                              borderRadius: 6,
+                              background: 'var(--px-color-accent)',
+                            }}
+                          />
+                        </div>
+                        <span style={{ fontSize: 11, color: 'var(--px-color-text-muted)', width: 24, textAlign: 'right' }}>
+                          {p.event_count}
+                        </span>
+                      </div>
+                    ))
+                  })()}
+                </div>
+              )}
+
+              <div style={{ ...sectionTitle, marginTop: 16 }}>
+                证据链（{(growth.evidence_refs || []).length}）
+              </div>
+              {(growth.evidence_refs || []).length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--px-color-text-muted)' }}>暂无可引用证据</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {(growth.evidence_refs || []).map((ref) => (
+                    <div
+                      key={ref.id}
+                      style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 11, color: 'var(--px-color-text-muted)' }}
+                    >
+                      <span>{kindLabel(ref.event_kind)}</span>
+                      <span>
+                        {ref.signal_quality} · 置信度 {ref.confidence.toFixed(2)} · 权重 {ref.weight.toFixed(2)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div style={{ marginTop: 14, fontSize: 11, color: 'rgba(255,255,255,0.35)', lineHeight: 1.55 }}>
+                {growth.motivation_pattern?.note || '派生层不从事件推断动机。'}
+                <br />
+                {growth.skill_vector?.note || '按事件类型汇总的证据权重，不是技能评分。'}
+                <br />
+                数据默认仅自己可见；可在右上角「···」导出或删除。
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      <div style={{ display: view === 'growth' ? 'none' : undefined }}>
       {growth && (
         <div
           style={{
@@ -478,6 +617,19 @@ export default function TimelineScreen() {
                       <span style={{ fontSize: 11, color: 'var(--px-color-text-muted)' }}>
                         {formatOccurredAt(ev.occurred_at || '')}
                       </span>
+                      {editingId !== ev.id && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(ev.id)
+                            setEditSummary(ev.summary || '')
+                          }}
+                          style={tinyButtonStyle}
+                          title="修正这条记录"
+                        >
+                          修正
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleDeleteEvent(ev.id)}
@@ -503,12 +655,43 @@ export default function TimelineScreen() {
                       {summary}
                     </div>
                   ) : null}
+                  {editingId === ev.id && (
+                    <div style={{ marginTop: 8 }}>
+                      <textarea
+                        value={editSummary}
+                        onChange={(e) => setEditSummary(e.target.value)}
+                        rows={3}
+                        style={{ ...inputStyle, resize: 'vertical' }}
+                      />
+                      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(null)
+                            setEditSummary('')
+                          }}
+                          style={tabStyle}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => handleUpdateEvent(ev.id)}
+                          style={activeTabStyle}
+                        >
+                          {saving ? '保存中…' : '保存修正'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )
             })}
           </div>
         </div>
       )}
+      </div>
     </div>
   )
 }
@@ -536,6 +719,51 @@ const ctaCardStyle: CSSProperties = {
   fontSize: 13,
   cursor: 'pointer',
   textAlign: 'left',
+}
+
+const tinyButtonStyle: CSSProperties = {
+  background: 'transparent',
+  border: 'none',
+  color: 'rgba(255,255,255,0.35)',
+  cursor: 'pointer',
+  fontSize: 11,
+  padding: '0 2px',
+  lineHeight: 1,
+}
+
+const tabStyle: CSSProperties = {
+  flex: 1,
+  padding: '8px 0',
+  borderRadius: 10,
+  border: '1px solid rgba(255,255,255,0.12)',
+  background: 'transparent',
+  color: 'var(--px-color-text-muted)',
+  fontSize: 12,
+  fontWeight: 700,
+  cursor: 'pointer',
+}
+
+const activeTabStyle: CSSProperties = {
+  ...tabStyle,
+  border: '1px solid rgba(200,255,80,0.35)',
+  background: 'rgba(200,255,80,0.1)',
+  color: 'var(--px-color-accent)',
+}
+
+const confidenceBadge: CSSProperties = {
+  fontSize: 11,
+  padding: '3px 8px',
+  borderRadius: 999,
+  background: 'rgba(200,255,80,0.12)',
+  color: 'var(--px-color-accent)',
+  fontWeight: 700,
+}
+
+const sectionTitle: CSSProperties = {
+  fontSize: 11,
+  color: 'var(--px-color-text-muted)',
+  letterSpacing: 0.4,
+  marginBottom: 8,
 }
 
 const moreItemStyle: CSSProperties = {

@@ -95,6 +95,7 @@ import type {
   TimelineExportResponse,
   TimelineGrowthResponse,
   TimelineListResponse,
+  UpdateTimelineEventRequest,
 } from "../types/timeline";
 import { API_ROUTES } from "../constants/routes";
 
@@ -794,6 +795,9 @@ export function createTimelineApi(client: ApiClient) {
 
     deleteEvent: (eventId: string) =>
       client.delete<{ ok: boolean; id: string }>(`${API_ROUTES.TIMELINE_EVENTS}/${eventId}`),
+
+    updateEvent: (eventId: string, payload: UpdateTimelineEventRequest) =>
+      client.patch<TimelineEvent>(`${API_ROUTES.TIMELINE_EVENTS}/${eventId}`, payload),
 
     growth: () => client.get<TimelineGrowthResponse>(API_ROUTES.TIMELINE_GROWTH),
 

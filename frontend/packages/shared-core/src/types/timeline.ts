@@ -62,6 +62,12 @@ export interface CreateTimelineEventRequest {
   source_ref?: string;
 }
 
+export interface UpdateTimelineEventRequest {
+  title?: string;
+  summary?: string;
+  payload?: Record<string, unknown>;
+}
+
 export interface TimelineGrowthDimension {
   id: string;
   label: string;
@@ -70,13 +76,35 @@ export interface TimelineGrowthDimension {
   hint?: string;
 }
 
+export interface TimelineGrowthEvidenceRef {
+  id: string;
+  event_kind: string;
+  signal_quality: string;
+  weight_role: string;
+  confidence: number;
+  weight: number;
+}
+
+export interface TimelineGrowthCurvePoint {
+  month: string;
+  event_count: number;
+  weight: number;
+}
+
 export interface TimelineGrowthResponse {
   confidence: "low" | "medium" | "building" | string;
   message: string;
   event_count: number;
   hypothesis_present: boolean;
   hypothesis_weight_cap: number;
+  hypothesis_weight?: number;
+  data_density?: number;
   dimensions: TimelineGrowthDimension[];
+  evidence_refs?: TimelineGrowthEvidenceRef[];
+  skill_vector?: { note: string; by_event_kind: Record<string, number> };
+  growth_curve?: TimelineGrowthCurvePoint[];
+  motivation_pattern?: { status: string; note: string };
+  computed_at?: string;
   version: string;
 }
 
