@@ -1,8 +1,8 @@
 # looma-zervi 职业成长 AI 伴侣 · 持续行为画像联合实施计划
 
-> **文档状态：** 待组织成员评审。本文件已随 PR #62（`feat/growth-p1-derived-profiles`）提交供评审，在组织接受前不视为已采纳。
+> **文档状态：** **已采纳**（owner 2026-12-07 裁决）。G-P1 / G-P2 三张 PR 已按 `#62 → #61 → #8` 合并并复跑通过；执行记录见 `docs/OWNER_MERGE_CLOSEOUT_2026-12-07.md`（随本分支提交）与第 11 节。
 > **整理日期：** 2026-11-30
-> **备稿附注（2026-12-06，Mac）：** G-P1 / G-P2 的代码在 PR #62、#61、gfcc#8，三张都还开着。进度见第 7 节。原文的实测环境、路径和开放问题保留不动。
+> **状态更新（2026-12-07）：** 原备稿附注中「三张 PR 都还开着」已失效：looma #62 `def1ad5`、looma #61 `8216a6d`、gfcc #8 `242c712` 均已合并。原文实测环境与开放问题保留，裁决填在第 8 节。
 > **主仓：** `F:\GenzLTD_org_backup_github\looma-zervi`（remote `git@github-szbenyx:GenzLTD/looma-zervi.git`，分支 `main`，当前工作区干净）
 > **协作仓：** `F:\GenzLTD_org_backup_github\gfcc`（DemoPeter 位于 `services\demopeter`）
 > **实测环境：** Dell Win11；ServBay Python 3.12.10 在 `D:\ServBay\packages\python\3.12\python.exe`，但 `D:\ServBay\bin\python.cmd` shim 指向不存在的 `current` 版本
@@ -59,12 +59,12 @@
 
 | # | 缺口 | 现状 | 归类 |
 |---|---|---|---|
-| G1 | `derived_profiles` 未建表 | 契约已定义字段，`manager.py` 无实现 | 待开发 |
-| G2 | 贝叶斯更新/证据聚合层缺失 | `compute_growth_stub` 仅按事件密度返回 low/medium/building + 权重上限；无逐条证据更新 | 待开发 |
-| G3 | IDE 行为源本地无数据 | 解析/导入链现成，原始语料不在本机 | 待提供数据 |
-| G4 | Python 环境不可用 | shim 指向不存在的 `current`；依赖未安装；无 `.env` / `data/looma.db` | 待修复 |
+| G1 | `derived_profiles` 未建表 | **已闭合**：#62 已建表并落 main，`growth` 不再走 stub | 已合并 |
+| G2 | 贝叶斯更新/证据聚合层缺失 | **已部分闭合**：#62 实现证据聚合与置信度、证据引用；严格逐条贝叶斯更新仍列后续版本 | 进行中 |
+| G3 | IDE 行为源本地无数据 | **不阻塞**：真实语料在 Mac / HUAWEI，HUAWEI 单机 E2E 已闭合；Dell 只做合成 fixture 与契约验证 | 已缓解 |
+| G4 | Python 环境不可用 | **已收口**：Dell 用 ServBay 3.12 建 venv、`.env`、`data/looma.db`，见 `docs/LOCAL_DEV_SETUP.md` | 已收口 |
 
-**判定：G1/G2/G4 不依赖 G3，可先并行开工。**
+**判定（2026-12-07）：G1/G4 已闭合，G2 主体落地，G3 由 HUAWEI E2E 缓解；剩余工作转入 G-P3 前端与 G-P4 治理。**
 
 ---
 
@@ -174,11 +174,11 @@
 
 | 工作包 | 状态 | 负责 | 阻塞 |
 |---|---|---|---|
-| G-P0 环境与基线 | 未收口 | — | 计划点名的 Dell 基线（venv、`.env`、`docs/LOCAL_DEV_SETUP.md`）还没有。Mac / HUAWEI 能跑各自的测试 |
-| G-P1 派生画像层 | 待评审 | — | [looma#62](https://github.com/GenzLTD/looma-zervi/pull/62) 未合并。Mac 用同一批 17 周得到 `derived_profile_v1`，`event_count=17`，动机 `not_inferred` |
-| G-P2 行为源接入 | 待评审 | — | [looma#61](https://github.com/GenzLTD/looma-zervi/pull/61)、[gfcc#8](https://github.com/GenzLTD/gfcc/pull/8) 未合并。Mac 同进程读回 exit 0；首次导入的 exit 134 在汇总打印之后，5839 条已落盘 |
-| G-P3 前端可视化 | 待启动 | — | 依赖 G-P1 |
-| G-P4 合规治理 | 进行中 | — | `szpeter2026` 已在三张 PR 上签字。计划正文仍待组织接受 |
+| G-P0 环境与基线 | 已收口 | Dell（本机） | venv / `.env` / `data/looma.db` / `docs/LOCAL_DEV_SETUP.md` 已落地；核心 29 项通过。全量串跑约 15% 处挂起，已登记待定位，不绕过 |
+| G-P1 派生画像层 | 已验收 | 后端/数据 | [looma#62](https://github.com/GenzLTD/looma-zervi/pull/62) 已合并 `def1ad5`；三用户隔离 / 软删 / 稀疏 / 混合测试通过 |
+| G-P2 行为源接入 | 已验收 | 数据/语料 | [looma#61](https://github.com/GenzLTD/looma-zervi/pull/61) `8216a6d`、[gfcc#8](https://github.com/GenzLTD/gfcc/pull/8) `242c712` 已合并；HUAWEI 单机 E2E PASS；exit 134 仅阶段归因 |
+| G-P3 前端可视化 | 进行中 | 前端 | 依赖 G-P1 已解除；分支 `feat/growth-p3-growth-view` 开发中，完成后由 Mac / HUAWEI 做构建验证 |
+| G-P4 合规治理 | 进行中 | 合规/评审 | 三张 PR 隐私签字与非作者 review 已达标；评审清单见 `docs/GROWTH_PR_REVIEW_CHECKLIST.md` |
 
 状态取值：`待启动 / 进行中 / 待评审 / 已合并 / 阻塞`。
 
@@ -194,13 +194,15 @@
 | Q4 | 是否引入 pgvector？ | 现阶段不需要；SQLite + Chroma 足够跑通闭环，等有明确性能证据再评估 |
 | Q5 | 画像结果是否对 B 端可见？ | 暂不；沿用 visibility 默认 private 与 L1/L2/L3 授权机制，单独评审后再开 |
 
+**Owner 裁决（2026-12-07）：** Q1 **沿用 feature branch**，不开独立工作目录；Q2 **不强制把 Cursor 原文拷回 Dell**，Mac / HUAWEI 为真实数据源，Dell 只跑合成 fixture 与契约测试，如需集中仅导出脱敏 manifest（`session_id` / `timestamp` / `turn_count` / `project`）；Q3 首版定 **`growth-v1`**，后续升版并保留旧结果；Q4 **不引入 pgvector**；Q5 **B 端不可见**，维持 `private` 与 L1/L2/L3 授权。
+
 ---
 
 ## 9. 风险登记
 
 | 风险 | 等级 | 缓解 |
 |---|---|---|
-| IDE 语料长期不到位，G-P2 无法验收 | 中 | 先用站内行为（quiz/check_in/ask/match）完成派生层验证，不阻塞主线 |
+| IDE 语料长期不到位，G-P2 无法验收 | 已缓解 | HUAWEI 单机 E2E PASS（145 JSONL → Chroma 4613 → timeline/growth 10）；Mac 证据仅补充，三批不拼凑 |
 | 画像串味成"自动评价" | 高 | 设计原则第 2/4 条写进 PR 清单；产品文案评审 |
 | PII 通过 payload 泄漏 | 高 | `sanitize_payload` 禁写键 + PR 人工核对 + 软删链 |
 | 旧记忆导致重复造轮子 | 中 | 开工前必读本计划第 2 节与 `TIMELINE_EVENT_MODEL.md` |
@@ -226,4 +228,14 @@
 
 ---
 
-> **评审提示：** 本稿按本机 2026-11-29/30 实测写成。评审重点建议放在第 2.1 节认知纠正、第 5 节 WBS 边界、第 8 节开放问题。通过后由统筹人新建 feature branch 并将本稿落入 `docs/`，再按工作包拆 PR。
+## 11. 合并后收口（2026-12-07）
+
+| 事项 | 结果 |
+|---|---|
+| 合并顺序 | looma #62 `def1ad5` → looma #61 `8216a6d` → gfcc #8 `242c712` |
+| 合并后复跑 | looma 三包 23 passed；gfcc libs 26 / kernel 248 / contracts OK；gfcc CI success |
+| 本机 G-P0 | venv / `.env` / `data/looma.db` / `docs/LOCAL_DEV_SETUP.md` 落地；核心 29 passed；全量串跑挂起待定位 |
+| 双机验证 | Mac / HUAWEI 用各自真实语料做本地构建与端到端复验；owner 不代签、不代跑 |
+| 后续 PR 纪律 | 每 PR 必附 `docs/GROWTH_PR_REVIEW_CHECKLIST.md` 六项核对 + 1 名非作者 review + 1 名独立成员隐私签字 |
+
+> **评审提示：** 本稿按本机 2026-11-29/30 实测写成，2026-12-07 按合并后事实更新状态与裁决。评审重点放在第 2.1 节认知纠正、第 5 节 WBS 边界、第 8 节开放问题裁决。
