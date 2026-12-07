@@ -253,20 +253,6 @@ def referral_graph():
             ).fetchall()
             own_codes = [dict(c) for c in code_rows]
 
-            user_rows = conn.execute("SELECT id, name, email FROM users").fetchall()
-
-        def display_name(user_id: str) -> str:
-            for u in user_rows:
-                if u["id"] == user_id:
-                    name = u["name"] or ""
-                    email = u["email"] or ""
-                    if name:
-                        return name
-                    if email and "@" in email:
-                        return email.split("@")[0]
-                    break
-            return f"星旅人{user_id[:4]}"
-
         # Adjacency (fission edges, both directions)
         adj_out: dict[str, list[dict]] = {}
         adj_in: dict[str, list[dict]] = {}
@@ -280,7 +266,7 @@ def referral_graph():
         upstream = [
             {
                 "user_id": e["inviter_id"],
-                "name": display_name(e["inviter_id"]),
+                "name": None,  # resolved after privacy-safe name lookup
                 "via_code": e["code"],
                 "used_at": e["used_at"],
             }
@@ -303,20 +289,52 @@ def referral_graph():
                     next_frontier.append(v)
                     node = {
                         "user_id": v,
-                        "name": display_name(v),
+                        "name": None,  # resolved after privacy-safe name lookup
                         "via_code": e["code"],
                         "used_at": e["used_at"],
                     }
                     if depth > 0:
-                        node["via_inviter"] = display_name(u)
+                        node["_via_inviter_id"] = u  # resolved + renamed below
                     degrees[level_keys[depth]].append(node)
             frontier = next_frontier
 
-        # Hub: among direct members, who brought the most distinct people
+        # Privacy: resolve display names ONLY for users in this network, by id.
+        # No site-wide `SELECT ... FROM users` and no email fallback — those
+        # leak identifiable PII about people outside the queryer's network.
+        network_ids = {root} | {e["inviter_id"] for e in edges if e.get("inviter_id")} \
+                      | {e["used_by"] for e in edges if e.get("used_by")}
+        network_ids.discard(None)
+        name_by_id: dict[str, str] = {}
+        if network_ids:
+            placeholders = ",".join("?" for _ in network_ids)
+            with db.get_conn() as conn:
+                rows = conn.execute(
+                    f"SELECT id, name FROM users WHERE id IN ({placeholders})",
+                    tuple(network_ids),
+                ).fetchall()
+            name_by_id = {r["id"]: (r["name"] or "") for r in rows}
+
+        def display_name(user_id: str) -> str:
+            name = name_by_id.get(user_id, "")
+            # Anonymous fallback only; never derive a name from email.
+            return name if name else f"星旅人{user_id[:4]}"
+
+        # Re-label the already-built nodes with privacy-safe names.
+        for node in upstream:
+            node["name"] = display_name(node["user_id"])
+        for level in degrees.values():
+            for node in level:
+                node["name"] = display_name(node["user_id"])
+                if "_via_inviter_id" in node:
+                    node["via_inviter"] = display_name(node.pop("_via_inviter_id"))
+
+        # Hub: among direct members, who brought the most distinct people.
+        # Exclude root itself (a direct member may have invited the queryer).
         hub = None
         best = None
         for node in degrees["one"]:
             brought = {e["used_by"] for e in adj_out.get(node["user_id"], [])}
+            brought.discard(root)
             if len(brought) >= 2 and (best is None or len(brought) > best):
                 best = len(brought)
                 hub = {
@@ -346,10 +364,17 @@ def referral_graph():
                 "coverage": "planetx_fission_network",
                 "measured": True,
                 "max_depth": 3,
+                # funnel = only root's own invite codes; degrees = site-wide
+                # fission edges downstream of root. Different denominators —
+                # do not read funnel.redeem_rate as a conversion of degrees.
+                "funnel_scope": "root_own_codes",
+                "degrees_scope": "downstream_edges_of_root",
             },
         )
-    except Exception as e:
-        return jsonify(error="graph_failed", message=str(e)), 500
+    except Exception:
+        # Never return raw exception text (may expose SQL/schema/PII).
+        current_app.logger.exception("referral_graph: failed to build network")
+        return jsonify(error="graph_failed", message="graph_unavailable"), 500
 
 
 @referral_bp.route("/profile-view/<code>", methods=["GET"])
