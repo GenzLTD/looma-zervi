@@ -131,7 +131,9 @@ mkdir -p data/chroma_models
 # ============================
 # PyPI：Vultr SG 访问阿里云镜像会卡死。端口：backend 只绑宿主回环，
 # Chroma / Redis 不发布到宿主（与 2026-09-19 现网收紧一致）。
-# DEPLOY_REGION 必须进 shell：compose 的 ${DEPLOY_REGION:-CN} 会覆盖 backend/.env。
+# DEPLOY_REGION 唯一真相源是 backend/.env（第 103 行已 sed 成 SG）。
+# compose environment 不再用 ${DEPLOY_REGION:-CN} 覆盖该文件；shell export
+# 仅为兼容其他读该变量的脚本保留，容器实际从 env_file 取值。
 log "Building and starting Docker services (PyPI, loopback ports)..."
 cd "${APP_DIR}/docker"
 export PIP_INDEX_URL="https://pypi.org/simple"

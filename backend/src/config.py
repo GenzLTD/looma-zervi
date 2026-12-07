@@ -30,6 +30,15 @@ def deploy_region() -> str:
     return (os.getenv("DEPLOY_REGION") or "CN").strip().upper()
 
 
+def is_overseas_region(region: str | None = None) -> bool:
+    """部署区域是否为海外。缺失/空按 CN（境内）处理——全链唯一口径。
+
+    岗位 fixtures、支付闸门、双轨探活等都走这里，避免各处
+    ``or "US"`` / ``or "CN"`` 各自解释同一缺失变量（见 docs 环境交叉复核 §15）。
+    """
+    return (region or deploy_region()).strip().upper() in OVERSEAS_REGIONS
+
+
 def llm_policy_baseline(region: str | None = None) -> str:
     """区域对应的合规 provider 基线（含本地 ollama 兜底）。"""
     r = (region or deploy_region()).strip().upper()
@@ -265,7 +274,9 @@ class Config:
     RATE_LIMIT_STORAGE_URI = os.getenv("RATE_LIMIT_STORAGE_URI", "memory://")
 
     # Deployment region (overseas: US | EU | SG)
-    DEPLOY_REGION = os.getenv("DEPLOY_REGION", "US")
+    # 缺失按境内 CN——与 deploy_region() / llm_policy_baseline() 同源，
+    # 避免岗位/LLM 对同一缺失变量做相反解释。
+    DEPLOY_REGION = deploy_region()
 
     # QCC (企查查) MCP — Official enterprise credit data source
     QCC_ENABLED = os.getenv("QCC_ENABLED", "true").lower() == "true"
@@ -419,8 +430,8 @@ def _refresh_config():
     Config.RATE_LIMIT_PAYMENT = os.getenv("RATE_LIMIT_PAYMENT", "20/minute")
     Config.RATE_LIMIT_STORAGE_URI = os.getenv("RATE_LIMIT_STORAGE_URI", "memory://")
 
-    # Deployment region
-    Config.DEPLOY_REGION = os.getenv("DEPLOY_REGION", "US")
+    # Deployment region — 与类定义/deploy_region() 同源，缺失一律 CN
+    Config.DEPLOY_REGION = deploy_region()
 
     # QCC (企查查) MCP
     Config.QCC_ENABLED = os.getenv("QCC_ENABLED", "true").lower() == "true"
