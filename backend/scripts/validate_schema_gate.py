@@ -15,7 +15,28 @@ CORE = {"users", "user_identities", "consents", "audit_logs",
         "signal_ingest", "signal_outbox", "signal_dlq",
         "invitations", "invitation_redemptions", "tenant_audience_policies",
         "device_challenges", "device_credentials", "device_counter", "pop_replay"}
-EXPECT_TABLES = 64
+# product 侧表集显式声明，避免又一次「期望值过期」把合法 DDL 误判为失败。
+# 历史：b3c5374 时 core14 + product50 = 64；此后合法新增
+# 6520ff2 jobfair 8 张 + b04f51c 场景 3 张 + def1ad5 derived_profiles 1 张
+# → 当前 core14 + product62 = 76 张。缺表/多表都会在此门禁暴露。
+PRODUCT = {
+    "act1_sessions", "applications", "appointment_records", "appointment_sessions",
+    "articles", "boost_consumptions", "boost_packs", "candidates",
+    "challenge_entries", "challenge_rounds", "chunks", "columns", "companies",
+    "derived_profiles", "documents", "domain_visits", "driver_profiles",
+    "emergent_strategy_log", "enterprise_users", "enterprises", "favorites",
+    "feedback", "fleet_members", "fleets", "game_profiles", "huawei_push_tokens",
+    "invite_codes", "invite_redemptions", "job_posts", "jobfair_event_companies",
+    "jobfair_event_members", "jobfair_events", "llm_usage", "match_consensus",
+    "match_report_items", "match_reports", "micro_feedback", "mission_completions",
+    "narrative_events", "narrative_feedback", "narrative_sessions",
+    "navigator_memories", "online_resumes", "orders", "poems", "product_events",
+    "query_logs", "quiz_sessions", "quota_records", "report_sharing",
+    "sales_inquiries", "service_records", "share_codes", "sms_code_sessions",
+    "spread_bonus_grants", "subscriptions", "timeline_events", "trust_attestations",
+    "trust_memories", "usage_logs", "value_imprints", "verification_audit_log",
+}
+EXPECT_TABLES = len(CORE) + len(PRODUCT)
 
 fails = []
 
@@ -43,9 +64,16 @@ db2 = sqlite3.connect(":memory:")
 db2.execute("PRAGMA foreign_keys=ON")
 try:
     db2.executescript(load(CORE_SQL) + load(PROD_SQL))
-    t = db2.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchone()[0]
-    v = db2.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='view'").fetchone()[0]
-    check("② 同库依次建库", t == EXPECT_TABLES and v == 3, "tables=%d(期望%d) views=%d(期望3)" % (t, EXPECT_TABLES, v))
+    actual = {r[0] for r in db2.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+    t, v = len(actual), db2.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='view'").fetchone()[0]
+    missing = sorted(PRODUCT - actual)
+    extra = sorted(actual - PRODUCT - CORE)
+    ok = t == EXPECT_TABLES and v == 3 and not missing and not extra
+    check("② 同库依次建库", ok,
+          "tables=%d(期望%d) views=%d(期望3) missing=%s extra=%s" %
+          (t, EXPECT_TABLES, v, missing[:5], extra[:5]))
 except Exception as e:
     check("② 同库依次建库", False, str(e)[:120])
 
