@@ -29,6 +29,23 @@ _DEFAULT_CORS = (
 )
 
 # 与 src.config 同语义（核仓不可 import 宿主 config；parity 测试锁死）
+# LLM 区域合规基线：核与宿主必须逐键同值，只在这里镜像，不 import 宿主。
+_LLM_PROVIDER_POLICY = {"CN": "deepseek,ollama", "OVERSEAS": "openai,ollama"}
+_OVERSEAS_REGIONS = frozenset({"US", "EU", "SG", "HK", "JP", "UK", "AU", "OVERSEAS"})
+
+
+def _deploy_region() -> str:
+    return (os.getenv("DEPLOY_REGION") or "CN").strip().upper()
+
+
+def _resolve_llm_provider_order() -> str:
+    explicit = (os.getenv("LLM_PROVIDER_ORDER") or "").strip()
+    if explicit:
+        return explicit
+    region = _deploy_region()
+    return _LLM_PROVIDER_POLICY["OVERSEAS" if region in _OVERSEAS_REGIONS else "CN"]
+
+
 _RAG_PRIVACY_MODES = frozenset({"dual", "local_only", "off"})
 _RAG_CLOUD_ALLOWED_DEFAULT = "poetry_full"
 
@@ -85,7 +102,7 @@ class CoreConfig:
     DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
     DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
     DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
-    LLM_PROVIDER_ORDER = os.getenv("LLM_PROVIDER_ORDER", "deepseek,ollama")
+    LLM_PROVIDER_ORDER = _resolve_llm_provider_order()
     OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
     OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "")
@@ -149,7 +166,7 @@ class CoreConfig:
         cls.DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
         cls.DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
         cls.DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
-        cls.LLM_PROVIDER_ORDER = os.getenv("LLM_PROVIDER_ORDER", "deepseek,ollama")
+        cls.LLM_PROVIDER_ORDER = _resolve_llm_provider_order()
         cls.OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
         cls.OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
         cls.OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "")

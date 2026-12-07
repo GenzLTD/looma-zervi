@@ -25,6 +25,7 @@ from typing import Iterable
 
 from flask import Blueprint, request, jsonify, current_app, g
 
+from src.config import is_overseas_region
 from src.thomas_core.auth.decorators import require_auth, optional_auth
 from src.thomas_core.compliance.consent import require_consent
 from src.thomas_core.quota import consume_with_boost, RESOURCE_JOB_MATCH, build_upgrade_hint
@@ -96,9 +97,12 @@ MOCK_JOBS = [
 
 
 def _is_overseas_deploy() -> bool:
-    """SG/US regions skip mainland demo job fixtures."""
-    region = (current_app.config.get("DEPLOY_REGION") or "US").upper()
-    return region in ("SG", "US")
+    """SG/US regions skip mainland demo job fixtures.
+
+    与 LLM 区域策略同源：缺失 DEPLOY_REGION 按境内 CN 处理（保留国内演示岗位），
+    不再各自 ``or "US"`` 造成同一缺失变量被相反解释（见 owner 复核 §15 H1）。
+    """
+    return is_overseas_region(current_app.config.get("DEPLOY_REGION"))
 
 
 def _fallback_jobs() -> list[dict]:
