@@ -172,7 +172,7 @@ def _job_from_row(r) -> dict:
     return {
         "id": job_id,
         "title": parsed.get("title") or r["title"],
-        "company": parsed.get("company") or "",
+        "company": parsed.get("company") or meta.get("company") or "",
         "location": parsed.get("location") or "",
         "salary_range": parsed.get("salary_range") or "",
         "description": description,
@@ -184,25 +184,31 @@ def _job_from_row(r) -> dict:
     }
 
 
-def _get_persisted_jobs(limit: int = 50, offset: int = 0) -> list[dict]:
-    """Read persisted jobs from DB（分页）。
+def _get_persisted_jobs(limit: int | None = None, offset: int = 0) -> list[dict]:
+    """Read persisted jobs from DB（默认全量，显式传 limit 才分页）。
 
     created_at 大量同值（批量导入）时以 id 作并列打破项，保证分页跨页不串行、
-    顺序可重现；limit/offset 由调用方传入（SQL 级分页，不整表载入内存）。
+    顺序可重现。
+
+    默认值曾是 limit=50，但各调用方（企业→岗位、搜索、推荐、收藏/投递反查、
+    岗位详情回退）都是「在池里按条件找」，并非「只看最新 50 条」。106 实测：
+    池内 3416 条时，企业→岗位只覆盖 33/929 家企业、搜索 13 条实际是 50 条窗口
+    里的 13 条。故默认改为全量，分页由显式传 limit/offset 的调用方负责。
     """
     try:
         from src.db.manager import DatabaseManager
 
         db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
         db = DatabaseManager(db_path)
-        with db.get_conn() as conn:
-            rows = conn.execute(
-                """SELECT id, title, file_path, doc_type, file_size, metadata, created_at
+        sql = """SELECT id, title, file_path, doc_type, file_size, metadata, created_at
                    FROM documents WHERE doc_type = 'job' AND status = 'processed'
-                   ORDER BY created_at DESC, id DESC
-                   LIMIT ? OFFSET ?""",
-                (limit, offset),
-            ).fetchall()
+                   ORDER BY created_at DESC, id DESC"""
+        params: list = []
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params = [limit, offset]
+        with db.get_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
         return [_job_from_row(r) for r in rows]
     except Exception as e:
         logger.warning(f"Failed to read persisted jobs: {e}")
@@ -225,6 +231,72 @@ def _count_persisted_jobs() -> int:
     except Exception as e:
         logger.warning(f"Failed to count persisted jobs: {e}")
         return 0
+
+
+# metadata 里企业名的双路径（导入写 $.parsed.company、上传可能写 $.company）。
+# 只作 SQL 片段常量使用，企业名一律走参数绑定，不拼接用户输入。
+_JOB_COMPANY_SQL = (
+    "COALESCE(json_extract(metadata, '$.parsed.company'), json_extract(metadata, '$.company'))"
+)
+
+
+def _get_persisted_jobs_by_company(company: str, limit: int = 1000, offset: int = 0) -> list[dict]:
+    """按企业名取岗位（企业名下沉到 SQL，不限「最新 N 条」窗口）。
+
+    此前 company_routes.company_jobs 复用 _get_persisted_jobs() 的默认 limit=50，
+    再在内存里按企业名过滤：岗位池一旦超过 50 条，就只有最近 50 条对应的企业
+    能查到岗位。106 实测 3416 条岗位 / 929 家企业，命中率约 5%。
+    """
+    name = (company or "").strip()
+    if not name:
+        return []
+    try:
+        from src.db.manager import DatabaseManager
+
+        db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
+        db = DatabaseManager(db_path)
+        with db.get_conn() as conn:
+            rows = conn.execute(
+                f"""SELECT id, title, file_path, doc_type, file_size, metadata, created_at
+                    FROM documents
+                    WHERE doc_type = 'job' AND status = 'processed'
+                      AND {_JOB_COMPANY_SQL} = ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ? OFFSET ?""",
+                (name, limit, offset),
+            ).fetchall()
+        return [_job_from_row(r) for r in rows]
+    except Exception as e:
+        logger.warning(f"Failed to read persisted jobs by company: {e}")
+        return []
+
+
+def _count_persisted_jobs_by_company() -> dict[str, int]:
+    """岗位池 → {企业名: 岗位数}（SQL 聚合，全量口径）。
+
+    与 _get_persisted_jobs_by_company 同源：企业列表的 jobCount 也必须是全量计数，
+    否则列表显示 0、点进去却有岗位（同一处 50 条窗口造成的两副面孔）。
+    """
+    try:
+        from src.db.manager import DatabaseManager
+
+        db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
+        db = DatabaseManager(db_path)
+        with db.get_conn() as conn:
+            rows = conn.execute(
+                f"""SELECT {_JOB_COMPANY_SQL} AS company, COUNT(*) AS n
+                    FROM documents
+                    WHERE doc_type = 'job' AND status = 'processed'
+                    GROUP BY company"""
+            ).fetchall()
+        return {
+            (r["company"] or "").strip(): int(r["n"])
+            for r in rows
+            if (r["company"] or "").strip()
+        }
+    except Exception as e:
+        logger.warning(f"Failed to count persisted jobs by company: {e}")
+        return {}
 
 
 def _get_persisted_job_by_id(job_id: str) -> dict | None:
@@ -444,6 +516,11 @@ def list_jobs():
             has_more=page * page_size < total,
         )
 
+    # 招聘会场景必须覆盖整个岗位池：counts、attendance 筛选、以及「企业→岗位」
+    # 的可见性都依赖全量。_get_persisted_jobs() 默认已改为全量，不再走 50 条窗口。
+    # 106 实测：池内 3416 条岗位，旧默认只取 50 条 → total 报 50、仅 33 家企业可见
+    # 岗位，其余 96% 的企业点进「查看岗位」是空的。甄别侧有 _MAX_VERIFY_PER_CALL
+    # 限流与 TTL 缓存，全量取数不会把 QCC 打满。
     persisted = _get_persisted_jobs()
     source = persisted if persisted else _fallback_jobs()
 

@@ -63,13 +63,17 @@ def _company_from_row(row, favorite: bool, live_job_count: int) -> dict:
 
 
 def _job_name_counts() -> dict:
-    """岗位池 → {企业名: 岗位数}（persisted 优先，回退 mock）。"""
-    from src.api.routes.jobs_routes import _get_persisted_jobs, _fallback_jobs
+    """岗位池 → {企业名: 岗位数}（persisted 全量聚合，回退 mock）。
 
-    persisted = _get_persisted_jobs()
-    source = persisted if persisted else _fallback_jobs()
-    counts: dict[str, int] = {}
-    for j in source:
+    此前复用 _get_persisted_jobs()（默认 limit=50）在内存里数，
+    岗位池超过 50 条后列表上绝大多数企业 jobCount 恒为 0。
+    """
+    from src.api.routes.jobs_routes import _count_persisted_jobs_by_company, _fallback_jobs
+
+    counts = _count_persisted_jobs_by_company()
+    if counts:
+        return counts
+    for j in _fallback_jobs():
         name = (j.get("company") or "").strip()
         if name:
             counts[name] = counts.get(name, 0) + 1
@@ -194,11 +198,12 @@ def company_jobs(company_id: str):
     company_name = row["name"] or ""
     q = (request.args.get("q") or "").strip().lower()
 
-    from src.api.routes.jobs_routes import _get_persisted_jobs, _fallback_jobs
+    from src.api.routes.jobs_routes import _get_persisted_jobs_by_company, _fallback_jobs
 
-    persisted = _get_persisted_jobs()
-    source = persisted if persisted else _fallback_jobs()
-    matched = [j for j in source if (j.get("company") or "") == company_name]
+    matched = _get_persisted_jobs_by_company(company_name)
+    if not matched:
+        # 岗位表为空（未灌库）时才回退演示岗位；有库就不拿 mock 冒充
+        matched = [j for j in _fallback_jobs() if (j.get("company") or "") == company_name]
     if q:
         matched = [
             j for j in matched
