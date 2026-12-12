@@ -52,6 +52,10 @@ def app():
         "WECHAT_NOTIFY_URL",
         "STRIPE_SECRET_KEY",
         "STRIPE_WEBHOOK_SECRET",
+        # backend/.env 的真实企查查令牌会被 load_dotenv(override=True) 灌进进程。
+        # 必须在 create_app 之前清掉，_refresh_config 才会把 Config.QCC_AUTH_TOKEN 写成空。
+        # 否则契约测试一旦岗位企业名与 companies 表重合，就会带真实令牌打到 agent.qcc.com。
+        "QCC_AUTH_TOKEN",
     ):
         os.environ.pop(_k, None)
     application = create_app("testing")
