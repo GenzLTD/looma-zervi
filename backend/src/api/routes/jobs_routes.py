@@ -184,25 +184,31 @@ def _job_from_row(r) -> dict:
     }
 
 
-def _get_persisted_jobs(limit: int = 50, offset: int = 0) -> list[dict]:
-    """Read persisted jobs from DB（分页）。
+def _get_persisted_jobs(limit: int | None = None, offset: int = 0) -> list[dict]:
+    """Read persisted jobs from DB（默认全量，显式传 limit 才分页）。
 
     created_at 大量同值（批量导入）时以 id 作并列打破项，保证分页跨页不串行、
-    顺序可重现；limit/offset 由调用方传入（SQL 级分页，不整表载入内存）。
+    顺序可重现。
+
+    默认值曾是 limit=50，但各调用方（企业→岗位、搜索、推荐、收藏/投递反查、
+    岗位详情回退）都是「在池里按条件找」，并非「只看最新 50 条」。106 实测：
+    池内 3416 条时，企业→岗位只覆盖 33/929 家企业、搜索 13 条实际是 50 条窗口
+    里的 13 条。故默认改为全量，分页由显式传 limit/offset 的调用方负责。
     """
     try:
         from src.db.manager import DatabaseManager
 
         db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
         db = DatabaseManager(db_path)
-        with db.get_conn() as conn:
-            rows = conn.execute(
-                """SELECT id, title, file_path, doc_type, file_size, metadata, created_at
+        sql = """SELECT id, title, file_path, doc_type, file_size, metadata, created_at
                    FROM documents WHERE doc_type = 'job' AND status = 'processed'
-                   ORDER BY created_at DESC, id DESC
-                   LIMIT ? OFFSET ?""",
-                (limit, offset),
-            ).fetchall()
+                   ORDER BY created_at DESC, id DESC"""
+        params: list = []
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params = [limit, offset]
+        with db.get_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
         return [_job_from_row(r) for r in rows]
     except Exception as e:
         logger.warning(f"Failed to read persisted jobs: {e}")
@@ -510,6 +516,11 @@ def list_jobs():
             has_more=page * page_size < total,
         )
 
+    # 招聘会场景必须覆盖整个岗位池：counts、attendance 筛选、以及「企业→岗位」
+    # 的可见性都依赖全量。_get_persisted_jobs() 默认已改为全量，不再走 50 条窗口。
+    # 106 实测：池内 3416 条岗位，旧默认只取 50 条 → total 报 50、仅 33 家企业可见
+    # 岗位，其余 96% 的企业点进「查看岗位」是空的。甄别侧有 _MAX_VERIFY_PER_CALL
+    # 限流与 TTL 缓存，全量取数不会把 QCC 打满。
     persisted = _get_persisted_jobs()
     source = persisted if persisted else _fallback_jobs()
 

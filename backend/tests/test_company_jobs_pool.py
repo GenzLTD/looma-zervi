@@ -69,3 +69,22 @@ def test_company_jobs_beyond_latest_50(app, client):
     listed = client.get("/v1/companies", query_string={"q": target})
     row = listed.get_json()["companies"][0]
     assert row["jobCount"] == 1, row
+
+
+def test_jobfair_list_covers_whole_pool(app, client):
+    """招聘会岗位列表要覆盖整个池，不能被 _get_persisted_jobs 的默认 limit=50 截断。
+
+    106 实测：/v1/jobs/list?scene=jobfair 的 total 恒为 50，而池里有 3416 条；
+    前端于是永远只能翻到 50 条，counts 也只按 50 条统计。
+    """
+    assert client.get("/v1/companies").status_code == 200
+
+    for i in range(60):
+        _insert_job(app, idx=i, company=f"池内企业{i}", created_at=f"2026-12-12T10:{i:02d}:00")
+
+    res = client.get("/v1/jobs/list", query_string={"scene": "jobfair", "page_size": 100})
+    assert res.status_code == 200, res.get_json()
+    body = res.get_json()
+    assert body["total"] == 60, f"招聘会池应覆盖全量 60 条，实际 {body['total']}"
+    assert len(body["jobs"]) == 60, len(body["jobs"])
+    assert body["has_more"] is False
