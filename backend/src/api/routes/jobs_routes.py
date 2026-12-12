@@ -6,7 +6,9 @@ Endpoints:
   GET  /v1/jobs/          - List jobs (alias of /list, for HarmonyOS)
   GET  /v1/jobs/list      - List persisted jobs (fallback to mock)
                             Query: ?attendance=online_offline|online_only&page=1&page_size=50
-                            Returns: jobs[], total, counts{online_offline,online_only}, has_more
+                            Returns: jobs[], total, page, page_size, has_more
+                            （非招聘会场景 SQL 级分页，total 为全量计数；
+                             招聘会场景另有 counts{online_offline,online_only}）
   GET  /v1/jobs/search    - Search jobs by keyword
                             Query: ?q=前端&location=深圳&attendance=...&page=&page_size=
   GET  /v1/jobs/recommend - AI-recommended jobs for current user
@@ -182,8 +184,12 @@ def _job_from_row(r) -> dict:
     }
 
 
-def _get_persisted_jobs() -> list[dict]:
-    """Read all persisted jobs from DB."""
+def _get_persisted_jobs(limit: int = 50, offset: int = 0) -> list[dict]:
+    """Read persisted jobs from DB（分页）。
+
+    created_at 大量同值（批量导入）时以 id 作并列打破项，保证分页跨页不串行、
+    顺序可重现；limit/offset 由调用方传入（SQL 级分页，不整表载入内存）。
+    """
     try:
         from src.db.manager import DatabaseManager
 
@@ -193,13 +199,32 @@ def _get_persisted_jobs() -> list[dict]:
             rows = conn.execute(
                 """SELECT id, title, file_path, doc_type, file_size, metadata, created_at
                    FROM documents WHERE doc_type = 'job' AND status = 'processed'
-                   ORDER BY created_at DESC LIMIT 50"""
+                   ORDER BY created_at DESC, id DESC
+                   LIMIT ? OFFSET ?""",
+                (limit, offset),
             ).fetchall()
-        if rows:
-            return [_job_from_row(r) for r in rows]
+        return [_job_from_row(r) for r in rows]
     except Exception as e:
         logger.warning(f"Failed to read persisted jobs: {e}")
-    return []
+        return []
+
+
+def _count_persisted_jobs() -> int:
+    """persisted 岗位总数（分页响应的 total 用，不受 limit/offset 影响）。"""
+    try:
+        from src.db.manager import DatabaseManager
+
+        db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
+        db = DatabaseManager(db_path)
+        with db.get_conn() as conn:
+            return int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM documents WHERE doc_type = 'job' AND status = 'processed'"
+                ).fetchone()[0]
+            )
+    except Exception as e:
+        logger.warning(f"Failed to count persisted jobs: {e}")
+        return 0
 
 
 # ── Endpoints ──
@@ -335,8 +360,8 @@ def _enrich_and_filter(jobs: list[dict], attendance_filter: str = "") -> tuple[l
     return _jobfair_priority_sort(filtered), counts
 
 
-def _paginate(items: list[dict]) -> tuple[list[dict], int, int, bool]:
-    """page/page_size 分页；返回 (切片, page, page_size, has_more)。"""
+def _page_params() -> tuple[int, int]:
+    """page/page_size 参数解析：默认 1/50，page_size 上限 100；非法值回退默认。"""
     try:
         page = max(1, int(request.args.get("page", 1)))
     except (TypeError, ValueError):
@@ -345,6 +370,12 @@ def _paginate(items: list[dict]) -> tuple[list[dict], int, int, bool]:
         page_size = min(100, max(1, int(request.args.get("page_size", 50))))
     except (TypeError, ValueError):
         page_size = 50
+    return page, page_size
+
+
+def _paginate(items: list[dict]) -> tuple[list[dict], int, int, bool]:
+    """page/page_size 分页；返回 (切片, page, page_size, has_more)。"""
+    page, page_size = _page_params()
     start = (page - 1) * page_size
     sliced = items[start:start + page_size]
     has_more = start + page_size < len(items)
@@ -357,12 +388,27 @@ def list_jobs():
     """List available jobs: persisted first, then mock fallback.
 
     默认保持产品岗位列表。scene=jobfair 或 attendance 筛选才做招聘会富化。
+    非招聘会场景做 SQL 级分页（page/page_size，默认 1/50、上限 100），
+    total 为 persisted 全量计数（非本页条数）；无 persisted 数据时回退 mock。
     """
+    if not _jobfair_scene_requested():
+        page, page_size = _page_params()
+        total = _count_persisted_jobs()
+        if total:
+            source = _get_persisted_jobs(limit=page_size, offset=(page - 1) * page_size)
+        else:
+            source = _fallback_jobs()
+            total = len(source)
+        return jsonify(
+            jobs=source,
+            total=total,
+            page=page,
+            page_size=page_size,
+            has_more=page * page_size < total,
+        )
+
     persisted = _get_persisted_jobs()
     source = persisted if persisted else _fallback_jobs()
-
-    if not _jobfair_scene_requested():
-        return jsonify(jobs=source, total=len(source))
 
     attendance = (request.args.get("attendance") or "").strip()
     filtered, counts = _enrich_and_filter(source, attendance)
