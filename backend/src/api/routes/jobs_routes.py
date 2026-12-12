@@ -227,6 +227,43 @@ def _count_persisted_jobs() -> int:
         return 0
 
 
+def _get_persisted_job_by_id(job_id: str) -> dict | None:
+    """按 id 全表查单个岗位（不再只局限最新 50 条，分页任意页的详情都查得到）。
+
+    job_id 存在 metadata JSON 里（$.job_id / $.parsed.id 均可，导入与上传两种
+    来源都覆盖）；json_extract 走 SQLite JSON1。metadata 缺 job_id 时
+    _job_from_row 会合成 "doc-<rowid>" 形式的 id，此处对这种旧形态回退按
+    documents.id 查。
+    """
+    try:
+        from src.db.manager import DatabaseManager
+
+        db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
+        db = DatabaseManager(db_path)
+        with db.get_conn() as conn:
+            row = conn.execute(
+                """SELECT id, title, file_path, doc_type, file_size, metadata, created_at
+                   FROM documents
+                   WHERE doc_type = 'job' AND status = 'processed'
+                     AND (json_extract(metadata, '$.job_id') = ?
+                          OR json_extract(metadata, '$.parsed.id') = ?)
+                   LIMIT 1""",
+                (job_id, job_id),
+            ).fetchone()
+            if row is None and job_id.startswith("doc-") and job_id[4:].isdigit():
+                row = conn.execute(
+                    """SELECT id, title, file_path, doc_type, file_size, metadata, created_at
+                       FROM documents
+                       WHERE doc_type = 'job' AND status = 'processed' AND id = ?
+                       LIMIT 1""",
+                    (int(job_id[4:]),),
+                ).fetchone()
+        return _job_from_row(row) if row else None
+    except Exception as e:
+        logger.warning(f"Failed to read persisted job {job_id}: {e}")
+        return None
+
+
 # ── Endpoints ──
 
 
@@ -906,7 +943,15 @@ def recommend_jobs():
 @jobs_bp.route("/<job_id>", methods=["GET"])
 @optional_auth
 def job_detail(job_id: str):
-    """Get job detail by ID (HarmonyOS JobDetailPage)."""
+    """Get job detail by ID (HarmonyOS JobDetailPage).
+
+    先按 id 全表查（JSON1），再回退最新 50 条 + mock——分页任意页的岗位
+    详情都能返回 200，不依赖列表当前切片。
+    """
+    hit = _get_persisted_job_by_id(job_id)
+    if hit:
+        return jsonify(job=hit)
+
     persisted = _get_persisted_jobs()
     source = persisted if persisted else _fallback_jobs()
 
