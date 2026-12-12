@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from typing import Iterable
@@ -23,8 +24,12 @@ OPERATING_STATUSES = ("存续", "在业", "在营", "开业", "正常")
 
 _VERIFY_CACHE_TTL_OK = 24 * 3600  # 已核实结果缓存 24h（与 credit 路由一致）
 _VERIFY_CACHE_TTL_FAIL = 10 * 60  # 未核实/失败缓存 10min，避免打爆 QCC
-_VERIFY_CACHE_MAX = 256
-_MAX_VERIFY_PER_CALL = 24  # 单次请求最多甄别的新企业数，约束列表时延
+# 缓存容量要盖住参会企业总量（106 为 929 家），否则缓存互斥淘汰会让同一批企业
+# 反复外呼，列表永远快不起来。
+_VERIFY_CACHE_MAX = int(os.getenv("JOBFAIR_VERIFY_CACHE_MAX", "2048") or 2048)
+# 单次请求最多甄别的新企业数。单家实测 0.18~0.88s，默认 6 家把首屏压在 ~2s 内；
+# 池子大的场景靠缓存逐轮补齐，不想等外呼的请求走 allow_network=False 只读缓存。
+_MAX_VERIFY_PER_CALL = int(os.getenv("JOBFAIR_VERIFY_PER_CALL", "6") or 6)
 
 _cache: dict[str, tuple[float, dict]] = {}
 _lock = threading.Lock()
@@ -86,12 +91,18 @@ def _verify_one(company_name: str) -> dict:
     return {"verified": True, "source": "qcc", "credit_code": credit_code, "status": status}
 
 
-def verify_companies_for_jobfair(company_names: Iterable[str]) -> dict[str, dict]:
+def verify_companies_for_jobfair(
+    company_names: Iterable[str], allow_network: bool = True
+) -> dict[str, dict]:
     """批量甄别企业主体。
 
     返回 {company_name: {verified, source, credit_code, status}}。
     单次最多甄别 _MAX_VERIFY_PER_CALL 家新企业，其余标记 skipped，
     下一轮请求（缓存未命中时）继续补齐。
+
+    allow_network=False：只读缓存，不发起任何 QCC 外呼，未命中的企业直接标
+    skipped。招聘会列表按「已登录 + 已授权 + 有在线简历」放行实时甄别，
+    其余请求走这条只读路径，避免把付费数据源当公共接口、也避免列表等外呼。
     """
     results: dict[str, dict] = {}
     pending: list[str] = []
@@ -106,12 +117,15 @@ def verify_companies_for_jobfair(company_names: Iterable[str]) -> dict[str, dict
             else:
                 pending.append(name)
 
-    for name in pending[:_MAX_VERIFY_PER_CALL]:
-        result = _verify_one(name)
-        with _lock:
-            _cache_set(name, result)
-        results[name] = result
-    for name in pending[_MAX_VERIFY_PER_CALL:]:
+    if allow_network:
+        for name in pending[:_MAX_VERIFY_PER_CALL]:
+            result = _verify_one(name)
+            with _lock:
+                _cache_set(name, result)
+            results[name] = result
+        pending = pending[_MAX_VERIFY_PER_CALL:]
+
+    for name in pending:
         results[name] = {"verified": False, "source": "skipped", "credit_code": "", "status": ""}
     return results
 

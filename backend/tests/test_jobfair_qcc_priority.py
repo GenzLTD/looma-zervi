@@ -22,6 +22,15 @@ def _clean_verify_cache():
     reset_verify_cache()
 
 
+@pytest.fixture(autouse=True)
+def _allow_verify_network(monkeypatch):
+    """本文件验证甄别链路与优先级，绕过「登录+授权+有在线简历」放行门。
+
+    放行门本身由 test_jobfair_verify_gate 覆盖；这里不重复造授权/简历数据。
+    """
+    monkeypatch.setattr("src.api.routes.jobs_routes._jobfair_verify_gate", lambda: True)
+
+
 def _register(client, email: str):
     resp = client.post(
         "/v1/auth/register",
@@ -132,10 +141,12 @@ def test_jobfair_list_verified_on_site_first(client, monkeypatch):
     assert jobs[0]["attendance"] == "online_offline"
     assert jobs[0]["boothNo"] == "A012"
 
-    # 其余企业保持原序；未核实的一律标注 False。
-    assert [j["company"] for j in jobs[1:]] == ["腾讯", "华为", "阿里", "美团"]
+    # 排序口径：线下参会优先（不依赖外部数据源），同为线下时已核实排前。
+    # 阿里是 online_only，即使已核实也排在所有线下企业之后。
+    assert [j["company"] for j in jobs[1:]] == ["腾讯", "华为", "美团", "阿里"]
     for j in jobs[1:]:
         assert j["company_verified"] is False
+    assert jobs[-1]["attendance"] == "online_only"
 
     # 甄别只发生在岗位出现的企业上（5 家），不扫全表。
     assert set(calls) == {"字节跳动", "腾讯", "华为", "阿里", "美团"}
@@ -155,11 +166,11 @@ def test_jobfair_list_online_only_verified_not_boosted(client, monkeypatch):
     assert resp.status_code == 200
     jobs = resp.get_json()["jobs"]
 
-    # 阿里已核实但纯线上参会：标注 True，但不抬优先级，次序不变。
+    # 阿里已核实但纯线上参会：标注 True，但线下参会才是排序主键，故排到末尾。
     by_company = {j["company"]: j for j in jobs}
     assert by_company["阿里"]["company_verified"] is True
     assert by_company["阿里"]["attendance"] == "online_only"
-    assert [j["company"] for j in jobs] == ["字节跳动", "腾讯", "华为", "阿里", "美团"]
+    assert [j["company"] for j in jobs] == ["字节跳动", "腾讯", "华为", "美团", "阿里"]
 
 
 def test_jobfair_list_closed_status_not_verified(client, monkeypatch):
@@ -189,7 +200,8 @@ def test_jobfair_list_qcc_down_keeps_order(client, monkeypatch):
     body = resp.get_json()
     jobs = body["jobs"]
     assert len(jobs) == 5
-    assert [j["company"] for j in jobs] == ["字节跳动", "腾讯", "华为", "阿里", "美团"]
+    # QCC 全挂时无人核实：排序退回「线下优先」这个不依赖外部数据源的主键。
+    assert [j["company"] for j in jobs] == ["字节跳动", "腾讯", "华为", "美团", "阿里"]
     assert all(j["company_verified"] is False for j in jobs)
     assert body["counts"] == {"online_offline": 4, "online_only": 1}
 
