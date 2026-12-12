@@ -371,12 +371,52 @@ def _jobfair_scene_requested() -> bool:
     return scene == "jobfair" or attendance in ("online_offline", "online_only")
 
 
-def _verify_jobfair_companies(comp_by_name: dict[str, dict], company_names: Iterable[str]) -> dict[str, dict]:
+def _jobfair_verify_gate() -> bool:
+    """QCC 主体甄别放行条件（产品约定）：登录 + 已授权 jobseeker_core + 有在线简历。
+
+    此前列表对任何调用来者都批量打 QCC：106 上池子 3416 条 / 929 家企业时，
+    单次请求要甄别 24 家（单家实测 0.18~0.88s），首屏稳定 6s 以上，且把付费
+    数据源当公共接口用。按约定改成只对「已登录 + 已授权 + 已填在线简历」的
+    用户放行实时甄别；其余一律只读缓存（company_verified 给缓存值或 false），
+    列表不再等外部 API。
+    """
+    uid = g.get("user_id")
+    if not uid or g.get("user_tier") == "guest":
+        return False
+    try:
+        from src.thomas_core.compliance.consent import get_consent_manager
+
+        if not get_consent_manager().check(str(uid), "jobseeker_core"):
+            return False
+    except Exception as e:
+        logger.warning("jobfair verify gate consent check failed: %s", e)
+        return False
+    try:
+        db = _db_local()
+        with db.get_conn() as conn:
+            row = conn.execute(
+                """SELECT 1 FROM online_resumes
+                   WHERE user_id = ? AND doc IS NOT NULL AND TRIM(doc) NOT IN ('', '{}')""",
+                (str(uid),),
+            ).fetchone()
+        return bool(row)
+    except Exception as e:
+        logger.warning("jobfair verify gate resume check failed: %s", e)
+        return False
+
+
+def _verify_jobfair_companies(
+    comp_by_name: dict[str, dict],
+    company_names: Iterable[str],
+    allow_network: bool = True,
+) -> dict[str, dict]:
     """企业主体甄别（复用 QCC 官方链路）：
 
     只甄别岗位中出现且已登记参会的企业；「已核实」= 统一社会信用代码
     非空且登记状态在营。QCC 查不到或不可用一律未核实——不走大模型
     估测兜底，大模型结果不能作为主体已核实的依据，也不参与优先级。
+
+    allow_network=False 时只读缓存，未命中的企业标 skipped（不发起外呼）。
     """
     targets = sorted({(n or "").strip() for n in company_names} & set(comp_by_name.keys()))
     if not targets:
@@ -384,28 +424,37 @@ def _verify_jobfair_companies(comp_by_name: dict[str, dict], company_names: Iter
     try:
         from src.credit.jobfair_verify import verify_companies_for_jobfair
 
-        return verify_companies_for_jobfair(targets)
+        return verify_companies_for_jobfair(targets, allow_network=allow_network)
     except Exception as e:
         logger.warning("jobfair company verify skipped: %s", e)
         return {}
 
 
 def _jobfair_priority_sort(jobs: list[dict]) -> list[dict]:
-    """现场优先策略：企查查已核实且线下参会的企业排前，其余保持原序（稳定排序）。"""
-    def _on_site_verified(j: dict) -> bool:
-        return bool(
-            j.get("company_verified")
-            and (j.get("attendance") or "") == "online_offline"
-        )
+    """现场优先策略（稳定排序）：
 
-    return sorted(jobs, key=lambda j: not _on_site_verified(j))
+    1. 线下参会（attendance == online_offline）优先——这是「现场优先」的本义，
+       且不依赖外部数据源，任何用户、任何缓存状态下都成立；
+    2. 同为线下时，QCC 已核实的排前。
+
+    此前只看「已核实且线下」，导致甄别被闸门挡住时（或缓存未命中时）整张
+    列表退化为导入顺序，与产品意图不符。
+    """
+    def _rank(j: dict) -> tuple[int, int]:
+        on_site = (j.get("attendance") or "") == "online_offline"
+        return (0 if on_site else 1, 0 if j.get("company_verified") else 1)
+
+    return sorted(jobs, key=_rank)
 
 
-def _enrich_and_filter(jobs: list[dict], attendance_filter: str = "") -> tuple[list[dict], dict]:
+def _enrich_and_filter(
+    jobs: list[dict], attendance_filter: str = "", allow_verify_network: bool | None = None
+) -> tuple[list[dict], dict]:
     """招聘会富化（T013，US2）：
 
     1. 按 company 名关联 companies 表 → 补 attendance / booth_no(boothNo) / company_id(companyId)；
-    2. 企业主体甄别（QCC 复用链路）→ 补 company_verified 标注；
+    2. 企业主体甄别（QCC 复用链路）→ 补 company_verified 标注（放行条件见
+       _jobfair_verify_gate：登录 + 已授权 + 有在线简历；否则只读缓存不外呼）；
     3. 统计线上线下计数（counts 基于全量富化结果，不受 attendance 筛选影响）；
     4. 已登录用户补 favorite / applied 状态位（未登录返回 False）；
     5. attendance 筛选（online_offline | online_only）。
@@ -435,8 +484,9 @@ def _enrich_and_filter(jobs: list[dict], attendance_filter: str = "") -> tuple[l
     except Exception as e:
         logger.warning("jobfair enrich lookup skipped: %s", e)
 
+    allow_network = _jobfair_verify_gate() if allow_verify_network is None else allow_verify_network
     verification = _verify_jobfair_companies(
-        comp_by_name, (j.get("company") or "" for j in jobs)
+        comp_by_name, (j.get("company") or "" for j in jobs), allow_network=allow_network
     )
 
     counts = {"online_offline": 0, "online_only": 0}
@@ -705,8 +755,10 @@ def _apply_jobfair_match_priority(matches: list[dict]) -> list[dict]:
     未核实、纯线上或查不到的一律保持管线原序，不抬优先级。
     """
     comp_by_name = _jobfair_company_map()
+    # /match 本身已 @require_consent("jobseeker_core") 且请求体自带简历文本，
+    # 结果集是 top-N（企业数少），保留实时甄别；列表侧才需要按 gate 限制外呼量。
     verification = _verify_jobfair_companies(
-        comp_by_name, (m.get("company") or "" for m in matches)
+        comp_by_name, (m.get("company") or "" for m in matches), allow_network=True
     )
 
     def _on_site_verified(match: dict) -> bool:
@@ -722,7 +774,12 @@ def _apply_jobfair_match_priority(matches: list[dict]) -> list[dict]:
         m["company_verified"] = bool(verification.get(company, {}).get("verified"))
         m["on_site"] = (comp or {}).get("attendance") == "online_offline"
         m["on_site_priority"] = _on_site_verified(m)
-    return sorted(matches, key=lambda m: not _on_site_verified(m))
+
+    # 与列表侧同一口径：线下参会优先，其次已核实（甄别被缓存挡住时仍有确定性次序）
+    return sorted(
+        matches,
+        key=lambda m: (0 if m.get("on_site") else 1, 0 if m.get("company_verified") else 1),
+    )
 
 
 @jobs_bp.route("/match", methods=["POST"])
