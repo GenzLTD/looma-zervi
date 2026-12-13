@@ -789,19 +789,44 @@ def job_match():
     """Match a resume to job listings via multi-dimension LLM scoring.
 
     Accepts JSON body:
-      - resume_text:        resume content (required)
+      - resume_text:        resume content (resume_text 或 resume_id 二选一)
+      - resume_id:          optional — 服务端按归属校验后取简历全文
       - job_id:             optional — match against a single persisted job
       - job_description:    optional — match against ad-hoc job text
       - scene:              optional — "jobfair" 开启现场优先策略（需 JOBFAIR_ENABLED）
     """
     data = request.get_json() or {}
     resume_text = data.get("resume_text", "").strip()
-
-    if not resume_text:
-        return jsonify(error="bad_request", message="resume_text required"), 400
+    resume_id_in = (data.get("resume_id") or "").strip()
 
     user_id = g.get("user_id", "guest-anon")
     tier = g.get("user_tier", "guest")
+
+    # HarmonyOS 主链路：允许只传 resume_id，服务端按归属校验后取简历全文
+    if not resume_text and resume_id_in:
+        db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
+        from src.db.manager import DatabaseManager
+        db = DatabaseManager(db_path)
+        try:
+            with db.get_conn() as conn:
+                row = conn.execute(
+                    """SELECT metadata FROM documents
+                       WHERE id = ? AND doc_type = 'resume'
+                         AND json_extract(metadata, '$.user_id') = ?""",
+                    (resume_id_in, user_id),
+                ).fetchone()
+        except Exception as e:
+            logger.error(f"Failed to load resume {resume_id_in}: {e}")
+            row = None
+        if row is None:
+            return jsonify(error="not_found", message="简历不存在"), 404
+        meta = json.loads(row["metadata"] or "{}")
+        resume_text = (meta.get("markdown") or "").strip()
+        if not resume_text:
+            return jsonify(error="bad_request", message="简历内容为空"), 400
+
+    if not resume_text:
+        return jsonify(error="bad_request", message="resume_text required"), 400
 
     # Determine job source before consuming quota
     target_jobs = []
