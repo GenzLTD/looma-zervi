@@ -100,7 +100,26 @@ def _job_owner_user_id(conn, job_id: str) -> str | None:
 
 
 def _job_exists(conn, job_id: str) -> bool:
-    if _job_owner_user_id(conn, job_id) is not None:
+    """存在性独立判定：批量导入的招聘会岗位（documents 无 owner）也算存在。
+
+    旧实现复用 _job_owner_user_id()，把「存在但无 owner」误判为「不存在」，
+    导致 scene=jobfair 批量导入岗位投递全部 404。
+    """
+    # documents.metadata.job_id / parsed.id（ownerless 批量导入岗位在此）
+    rows = conn.execute(
+        """SELECT metadata FROM documents
+           WHERE doc_type = 'job' AND status = 'processed'"""
+    ).fetchall()
+    for r in rows:
+        try:
+            meta = json.loads(r["metadata"] or "{}")
+        except json.JSONDecodeError:
+            continue
+        jid = meta.get("job_id") or (meta.get("parsed") or {}).get("id")
+        if str(jid) == str(job_id):
+            return True
+    # job_posts.id
+    if conn.execute("SELECT 1 FROM job_posts WHERE id = ?", (job_id,)).fetchone():
         return True
     # Allow apply to known mock/demo ids even before seed (CN fixtures)
     from src.api.routes.jobs_routes import MOCK_JOBS
