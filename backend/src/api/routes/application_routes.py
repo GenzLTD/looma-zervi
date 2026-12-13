@@ -167,9 +167,11 @@ def create_application():
     """Seeker: bind resume_id to job_id as a submitted application."""
     data = request.get_json() or {}
     resume_id = str(data.get("resume_id") or "").strip()
+    # resume_identity.v1: resume_external_id 可替代 resume_id（优先级 resume_id > resume_external_id）
+    resume_external_id = str(data.get("resume_external_id") or "").strip()
     job_id = str(data.get("job_id") or "").strip()
     enterprise_id = str(data.get("enterprise_id") or "").strip()
-    if not resume_id or not job_id:
+    if (not resume_id and not resume_external_id) or not job_id:
         return jsonify(error="bad_request", message="resume_id and job_id are required"), 400
 
     seeker = str(g.user_id)
@@ -177,6 +179,19 @@ def create_application():
     now = _now_iso()
 
     with db.get_conn() as conn:
+        if not resume_id:
+            # 按 external_id 解析出内部 resume_id（归属内等值匹配，未命中同 404）
+            row = conn.execute(
+                """SELECT id FROM documents
+                   WHERE doc_type = 'resume'
+                     AND json_extract(metadata, '$.user_id') = ?
+                     AND json_extract(metadata, '$.external_id') = ?
+                   ORDER BY id LIMIT 1""",
+                (seeker, resume_external_id),
+            ).fetchone()
+            if not row:
+                return jsonify(error="not_found", message="简历不存在或不属于当前用户"), 404
+            resume_id = str(row["id"])
         owned = _get_resume_owned(conn, resume_id, seeker)
         if not owned:
             return jsonify(error="not_found", message="简历不存在或不属于当前用户"), 404

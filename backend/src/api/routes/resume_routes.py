@@ -12,6 +12,7 @@ Endpoints:
   GET  /v1/resume/templates - Static template catalog
   DELETE /v1/resume/<resume_id> - Delete a resume
 """
+import hashlib
 import io
 import json
 import logging
@@ -33,6 +34,30 @@ from src.thomas_core.quota import (
 
 logger = logging.getLogger("looma.resume")
 resume_bp = Blueprint("resume", __name__)
+
+
+def _resume_external_id(owner: str, markdown: str) -> str:
+    """external_id = sha256_hex(owner + "\\n" + markdown)，公式钉死于 contracts/jobs/resume_identity.v1.json。"""
+    return hashlib.sha256((str(owner) + "\n" + markdown).encode("utf-8")).hexdigest()
+
+
+def _find_resume_by_external_id(conn, owner: str, external_id: str):
+    """按 (owner, external_id) 查重，返回 (resume_id, metadata dict) 或 None。"""
+    row = conn.execute(
+        """SELECT id, metadata FROM documents
+           WHERE doc_type = 'resume'
+             AND json_extract(metadata, '$.user_id') = ?
+             AND json_extract(metadata, '$.external_id') = ?
+           ORDER BY id LIMIT 1""",
+        (owner, external_id),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        meta = json.loads(row["metadata"] or "{}")
+    except Exception:
+        meta = {}
+    return str(row["id"]), meta
 
 # Shanghai timezone
 
@@ -230,9 +255,34 @@ def upload_resume():
         refund_consumption(user_id, RESOURCE_RESUME_PARSE, quota_result.get("source", "daily"))
         return jsonify(error="convert_failed", message="文档内容为空，无法提取文字"), 422
 
+    # Step 1.5: resume_identity.v1 幂等查重 — 同 (owner, markdown) 命中则退配额并返回既有行，不重跑 LLM
+    owner = str(user_id or "anon")
+    external_id = _resume_external_id(owner, markdown.strip())
+    try:
+        from src.db.manager import DatabaseManager
+
+        db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
+        db = DatabaseManager(db_path)
+        with db.get_conn() as conn:
+            hit = _find_resume_by_external_id(conn, owner, external_id)
+    except Exception as e:
+        logger.warning(f"external_id duplicate check failed (proceeding as new upload): {e}")
+        hit = None
+    if hit:
+        dup_id, dup_meta = hit
+        refund_consumption(user_id, RESOURCE_RESUME_PARSE, quota_result.get("source", "daily"))
+        return jsonify({
+            "resume_id": dup_id,
+            "external_id": external_id,
+            "duplicate": True,
+            "status": "complete" if dup_meta.get("extracted") else "partial",
+            "extracted": dup_meta.get("extracted"),
+            "markdown": dup_meta.get("markdown") or markdown,
+            "filename": filename,
+        })
+
     # Step 2: Persist text FIRST (always, even if LLM later fails)
     resume_id = None
-    owner = str(user_id or "anon")
     try:
         from src.db.manager import DatabaseManager
         from werkzeug.utils import secure_filename
@@ -242,7 +292,7 @@ def upload_resume():
         safe_name = secure_filename(filename) or "resume.bin"
         provisional_path = f"resume/{owner}/{uuid.uuid4().hex}_{safe_name}"
         meta_json = json.dumps(
-            {"markdown": markdown, "user_id": owner, "filename": filename},
+            {"markdown": markdown, "user_id": owner, "filename": filename, "external_id": external_id},
             ensure_ascii=False,
         )
         with db.get_conn() as conn:
@@ -287,7 +337,8 @@ def upload_resume():
             db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
             db = DatabaseManager(db_path)
             meta_json = json.dumps(
-                {"extracted": extracted, "markdown": markdown, "user_id": owner, "filename": filename},
+                {"extracted": extracted, "markdown": markdown, "user_id": owner, "filename": filename,
+                 "external_id": external_id},
                 ensure_ascii=False,
             )
             with db.get_conn() as conn:
@@ -320,6 +371,8 @@ def upload_resume():
         "markdown": markdown,
         "filename": filename,
         "resume_id": resume_id,
+        "external_id": external_id,
+        "duplicate": False,
         "status": "complete" if (extracted and resume_id) else "partial",
     }
     if extract_error:
@@ -368,10 +421,22 @@ def ingest_resume():
         db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
         db = DatabaseManager(db_path)
         owner = str(user_id or "anon")
+        # resume_identity.v1: (owner, markdown) 命中既有行则幂等返回，不新建
+        external_id = _resume_external_id(owner, markdown)
+        with db.get_conn() as conn:
+            hit = _find_resume_by_external_id(conn, owner, external_id)
+        if hit:
+            dup_id, dup_meta = hit
+            return jsonify(
+                resume_id=dup_id,
+                status="processed" if dup_meta.get("extracted") else "stored",
+                external_id=external_id,
+                duplicate=True,
+            )
         safe_name = secure_filename(filename) or "resume.bin"
         provisional_path = f"resume/{owner}/{uuid.uuid4().hex}_{safe_name}"
 
-        meta = {"markdown": markdown, "user_id": owner, "filename": filename}
+        meta = {"markdown": markdown, "user_id": owner, "filename": filename, "external_id": external_id}
         if extracted:
             meta["extracted"] = extracted
 
@@ -409,7 +474,7 @@ def ingest_resume():
             _record_resume_trust(user_id, extracted)
             _record_resume_timeline(user_id, extracted, channel="ingest", raw_chars=len(markdown))
 
-        return jsonify(resume_id=resume_id, status=api_status)
+        return jsonify(resume_id=resume_id, status=api_status, external_id=external_id, duplicate=False)
 
     except Exception as e:
         logger.error(f"Failed to ingest resume: {e}")
@@ -527,6 +592,7 @@ def list_resumes():
             "file_size": r["file_size"],
             "uploaded_at": r["created_at"],
             "extracted": extracted,
+            "external_id": meta.get("external_id") or "",
         })
 
     return jsonify(resumes=resumes, total=len(resumes))

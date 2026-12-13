@@ -878,6 +878,7 @@ def job_match():
     Accepts JSON body:
       - resume_text:        resume content (resume_text 或 resume_id 二选一)
       - resume_id:          optional — 服务端按归属校验后取简历全文
+      - resume_external_id: optional — 稳定引用替代 resume_id（resume_identity.v1；优先级 resume_text > resume_id > resume_external_id）
       - job_id:             optional — match against a single persisted job
       - job_description:    optional — match against ad-hoc job text
       - scene:              optional — "jobfair" 开启现场优先策略（需 JOBFAIR_ENABLED）
@@ -892,6 +893,8 @@ def job_match():
     data = request.get_json() or {}
     resume_text = data.get("resume_text", "").strip()
     resume_id_in = (data.get("resume_id") or "").strip()
+    # resume_identity.v1: resume_external_id 可替代 resume_id（优先级 resume_text > resume_id > resume_external_id）
+    resume_external_id_in = (data.get("resume_external_id") or "").strip()
 
     user_id = g.get("user_id", "guest-anon")
     tier = g.get("user_tier", "guest")
@@ -922,24 +925,35 @@ def job_match():
                 message="attendance 仅支持 online_offline | online_only",
             ), 400
 
-    # HarmonyOS 主链路：允许只传 resume_id，服务端按归属校验后取简历全文
-    if not resume_text and resume_id_in:
+    # HarmonyOS 主链路：允许只传 resume_id / resume_external_id，服务端按归属校验后取简历全文
+    if not resume_text and (resume_id_in or resume_external_id_in):
         db_path = current_app.config.get("DATABASE_PATH", "data/looma.db")
         from src.db.manager import DatabaseManager
         db = DatabaseManager(db_path)
         try:
             with db.get_conn() as conn:
-                row = conn.execute(
-                    """SELECT metadata FROM documents
-                       WHERE id = ? AND doc_type = 'resume'
-                         AND json_extract(metadata, '$.user_id') = ?""",
-                    (resume_id_in, user_id),
-                ).fetchone()
+                if resume_id_in:
+                    row = conn.execute(
+                        """SELECT id, metadata FROM documents
+                           WHERE id = ? AND doc_type = 'resume'
+                             AND json_extract(metadata, '$.user_id') = ?""",
+                        (resume_id_in, user_id),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        """SELECT id, metadata FROM documents
+                           WHERE doc_type = 'resume'
+                             AND json_extract(metadata, '$.user_id') = ?
+                             AND json_extract(metadata, '$.external_id') = ?
+                           ORDER BY id LIMIT 1""",
+                        (user_id, resume_external_id_in),
+                    ).fetchone()
         except Exception as e:
-            logger.error(f"Failed to load resume {resume_id_in}: {e}")
+            logger.error(f"Failed to load resume {resume_id_in or resume_external_id_in}: {e}")
             row = None
         if row is None:
             return jsonify(error="not_found", message="简历不存在"), 404
+        resume_id_in = str(row["id"])
         meta = json.loads(row["metadata"] or "{}")
         resume_text = (meta.get("markdown") or "").strip()
         if not resume_text:
