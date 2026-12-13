@@ -323,3 +323,335 @@ def run_job_match_pipeline(
     # Sort by overall score descending
     results.sort(key=lambda m: m["scores"]["overall"], reverse=True)
     return results, len(results)
+
+
+# ── Fair match funnel（招聘会撮合推荐，contracts/jobs/fair_match.v1.json）──
+#
+# 旧全库模式的问题：run_job_match_pipeline 对每岗调一次 _score_resume_vs_job
+# （串行 LLM），池内 3418 岗 = 3418 次调用（单岗实测 2.8s，全库 ≈2.7 小时），
+# 契约 safety 条款禁止。撮合漏斗：
+#   L0 硬过滤（零 LLM）：city / attendance；
+#   L1 预排（零 LLM）：标题+描述 词面/bigram 重叠 → top pre_ranked；
+#   L2 LLM 精评：仅 top-K（紧凑 schema，批量 prompt，并发 worker）；
+#   L3 排序：overall 降序取 Top-N → gap 补全（enrich，一次 LLM）。
+# rank 由路由层在 jobfair 重排后赋值（1..N 连续）。
+
+FAIR_PRE_RANKED_MAX = 200    # 契约 caps.pre_ranked_max
+FAIR_LLM_TOP_K = 32          # L2 精评窗口（契约 cap 60 内取 32 控时延）
+FAIR_LLM_BATCH_SIZE = 8      # 每次 LLM 批量打分岗位数
+FAIR_LLM_MAX_WORKERS = 4     # 批量打分并发度
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_LATIN_RE = re.compile(r"[a-z0-9+#.]{2,}")
+
+
+def _tokenize_zh_en(text: str) -> set[str]:
+    """中英混合分词：CJK 二元组 + 拉丁词（whitespace split 对中文无效，L1 需要）。"""
+    text = (text or "").lower()
+    tokens = {w for w in _LATIN_RE.findall(text)}
+    cjk = _CJK_RE.findall(text)
+    for a, b in zip(cjk, cjk[1:]):
+        tokens.add(a + b)
+    return tokens
+
+
+def _strlist(raw: object, cap: int) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    return [str(x).strip() for x in raw if str(x).strip()][:cap]
+
+
+def hard_filter_jobs(jobs: list[dict], city: str = "", attendance: str = "") -> list[dict]:
+    """L0 硬过滤（零 LLM）。
+
+    city:       job.location 包含匹配（不区分大小写）；空 = 不过滤。
+    attendance: 仅 'online_offline' | 'online_only' 生效，要求 job 已带
+                attendance 字段（路由层经 companies 表富化）；其余值不过滤。
+    """
+    city = (city or "").strip()
+    attendance = (attendance or "").strip()
+    if not city and attendance not in ("online_offline", "online_only"):
+        return list(jobs)
+    out: list[dict] = []
+    for job in jobs:
+        if city:
+            loc = str(job.get("location") or "").lower()
+            if city.lower() not in loc:
+                continue
+        if attendance in ("online_offline", "online_only"):
+            if (job.get("attendance") or "") != attendance:
+                continue
+        out.append(job)
+    return out
+
+
+def _pre_rank_score(resume_tokens: set[str], job: dict) -> float:
+    """L1 词面分：标题命中权重 60、描述命中权重 40（0..100 量纲）。"""
+    title_tokens = _tokenize_zh_en(str(job.get("title") or ""))
+    desc_tokens = _tokenize_zh_en(str(job.get("description") or "")[:2000])
+    title_hit = (
+        len(title_tokens & resume_tokens) / len(title_tokens) if title_tokens else 0.0
+    )
+    desc_hit = len(desc_tokens & resume_tokens) / len(desc_tokens) if desc_tokens else 0.0
+    return title_hit * 60.0 + desc_hit * 40.0
+
+
+def pre_rank_jobs(
+    resume_text: str,
+    jobs: list[dict],
+    limit: int = FAIR_PRE_RANKED_MAX,
+) -> list[dict]:
+    """L1 预排：词面重叠降序，稳定排序（同分保持 created_at 序），截断 limit。"""
+    resume_tokens = _tokenize_zh_en(resume_text)
+    ranked = sorted(jobs, key=lambda j: -_pre_rank_score(resume_tokens, j))
+    return ranked[: max(1, limit)]
+
+
+def _sanitize_batch_score(raw: dict) -> dict:
+    """L2 批量打分结果的紧凑 schema 归一化：与 _sanitize_scores 同键集，
+    未评维度取中性默认值（L2 只追求 overall/summary/要点，维度细分不参与排序）。"""
+
+    def _clamp(val, lo, hi, default):
+        try:
+            return max(lo, min(hi, int(float(val))))
+        except (TypeError, ValueError):
+            return default
+
+    summary = str(raw.get("summary") or "").strip()[:120]
+    return {
+        "overall": _clamp(raw.get("overall"), 0, 100, 50),
+        "background_match": 5,
+        "skills_overlap": 15,
+        "experience_relevance": 15,
+        "seniority": 5,
+        "language_requirement": 5,
+        "company_score": 5,
+        "salary_match": 5,
+        "location_match": 5,
+        "culture_workload_match": 5,
+        "summary": summary,
+        "keywords": _strlist(raw.get("keywords"), 6),
+        "fit_bullets": _strlist(raw.get("fit_bullets"), 3),
+        "missing_skills": _strlist(raw.get("missing_skills"), 4),
+        "gap_analysis": [],
+        "improvement_plan": "",
+    }
+
+
+def _score_resume_vs_jobs_batch(resume_text: str, jobs: list[dict]) -> list[dict]:
+    """一次 LLM 调用对一批岗位打分（紧凑 schema），失败整批回退默认分。"""
+    if not jobs:
+        return []
+    from src.agents.central_brain import _call_llm
+
+    blocks = []
+    for i, job in enumerate(jobs, 1):
+        desc = str(job.get("description") or "")[:600]
+        if not desc:
+            desc = f"{job.get('title', '')} @ {job.get('company', '')}"
+        parts = [f"### 岗位{i}", f"职位：{job.get('title', '')}", f"公司：{job.get('company', '')}"]
+        if job.get("location"):
+            parts.append(f"地点：{job.get('location')}")
+        if job.get("salary_range"):
+            parts.append(f"薪资：{job.get('salary_range')}")
+        parts.append(f"描述：{desc}")
+        blocks.append("\n".join(parts))
+
+    prompt = (
+        "你是职业成长合伙人 Tatha 引擎，请分析「简历」与下列每个「岗位」的匹配度。"
+        "只输出一个 JSON 数组（不要解释、不要代码块），数组长度必须等于岗位数量，"
+        "元素顺序与岗位一一对应。每个元素格式：\n"
+        '{"overall": 0到100的整数, "summary": "25字以内匹配摘要", '
+        '"keywords": ["已匹配技能关键词，2-4个"], "fit_bullets": ["匹配要点，2-3条，每条12字以内"], '
+        '"missing_skills": ["缺失或偏弱的关键技能，0-4个"]}\n'
+        "评分维度：背景匹配、技能重叠、经历相关性、职级、薪资、地点、公司吸引力。\n\n"
+        f"【简历内容】\n{resume_text[:3000]}\n\n" + "\n\n".join(blocks) +
+        f"\n\n请输出包含 {len(jobs)} 个元素的 JSON 数组："
+    )
+
+    try:
+        resp = (_call_llm(prompt) or "").strip()
+    except Exception as e:
+        logger.warning("fair batch LLM failed (%s jobs): %s", len(jobs), e)
+        return [_default_score() for _ in jobs]
+    if not resp:
+        return [_default_score() for _ in jobs]
+    if "```" in resp:
+        m = re.search(r"```(?:json)?\s*([\s\S]*?)```", resp)
+        if m:
+            resp = m.group(1).strip()
+    try:
+        arr = json.loads(resp)
+    except json.JSONDecodeError:
+        logger.warning("fair batch LLM non-JSON (%s jobs), using defaults", len(jobs))
+        return [_default_score() for _ in jobs]
+    if not isinstance(arr, list):
+        return [_default_score() for _ in jobs]
+    out = []
+    for i in range(len(jobs)):
+        raw = arr[i] if i < len(arr) and isinstance(arr[i], dict) else {}
+        out.append(_sanitize_batch_score(raw))
+    return out
+
+
+def _score_jobs_concurrently(resume_text: str, top_jobs: list[dict]) -> list[dict]:
+    """L2 并发批量打分：分批 + 线程池，保持输入顺序。
+
+    _call_llm 依赖 Flask app context（llm_usage 审计读 current_app），
+    worker 内逐个推 app context；批间互不共享连接，行为等同并发请求。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from flask import current_app
+
+    if not top_jobs:
+        return []
+    app = current_app._get_current_object()
+    batches = [
+        top_jobs[i:i + FAIR_LLM_BATCH_SIZE]
+        for i in range(0, len(top_jobs), FAIR_LLM_BATCH_SIZE)
+    ]
+
+    def _worker(batch: list[dict]) -> list[dict]:
+        with app.app_context():
+            return _score_resume_vs_jobs_batch(resume_text, batch)
+
+    ordered: list[dict] = []
+    with ThreadPoolExecutor(max_workers=FAIR_LLM_MAX_WORKERS) as pool:
+        for scores in pool.map(_worker, batches):
+            ordered.extend(scores)
+    # 防御：批量结果数与输入对齐（单批失败已回退默认分，这里只做长度保险）
+    while len(ordered) < len(top_jobs):
+        ordered.append(_default_score())
+    return ordered[: len(top_jobs)]
+
+
+def enrich_gaps_batch(resume_text: str, matches: list[dict]) -> None:
+    """L3 gap 补全：为最终 Top-N 就地补 gap_analysis / improvement_plan（一次 LLM）。
+
+    失败或缺失时回退 _derive_improvement_plan 推导（非 LLM），保证契约必填的
+    improvement_plan 非空。
+    """
+    if not matches:
+        return
+    from src.agents.central_brain import _call_llm
+
+    blocks = []
+    for i, m in enumerate(matches, 1):
+        scores = m.get("scores") or {}
+        missing = ", ".join(scores.get("missing_skills") or []) or "无"
+        blocks.append(
+            f"### 岗位{i}\n职位：{m.get('title', '')}\n公司：{m.get('company', '')}\n"
+            f"匹配摘要：{scores.get('summary', '')}\n缺失技能：{missing}"
+        )
+
+    prompt = (
+        "你是职业成长合伙人 Tatha 引擎。基于「简历」与下列岗位的匹配结论，"
+        "为每个岗位输出技能差距分析。只输出一个 JSON 数组（不要解释、不要代码块），"
+        "长度等于岗位数量，顺序一一对应。每个元素格式：\n"
+        '{"gap_analysis": [{"skill": "技能名", "current_level": "当前水平", '
+        '"required_level": "岗位要求水平", "gap": "差距描述", "suggestion": "补齐建议", '
+        '"estimated_effort": "预计周期", "priority": "high|medium|low"}]}\n'
+        "每岗 0-3 项，仅在确有差距时输出。\n\n"
+        f"【简历内容】\n{resume_text[:2500]}\n\n" + "\n\n".join(blocks) +
+        f"\n\n请输出包含 {len(matches)} 个元素的 JSON 数组："
+    )
+
+    arr: list | None = None
+    try:
+        resp = (_call_llm(prompt) or "").strip()
+        if "```" in resp:
+            mm = re.search(r"```(?:json)?\s*([\s\S]*?)```", resp)
+            if mm:
+                resp = mm.group(1).strip()
+        parsed = json.loads(resp)
+        if isinstance(parsed, list):
+            arr = parsed
+    except Exception as e:
+        logger.warning("fair gap enrichment failed: %s", e)
+
+    for i, m in enumerate(matches):
+        scores = m.get("scores") or {}
+        gap: list[dict] = []
+        if arr and i < len(arr) and isinstance(arr[i], dict):
+            for item in (arr[i].get("gap_analysis") or [])[:5]:
+                cleaned = _sanitize_gap_item(item)
+                if cleaned:
+                    gap.append(cleaned)
+        missing = list(scores.get("missing_skills") or [])
+        if not missing and gap:
+            missing = [g["skill"] for g in gap]
+        summary = scores.get("summary") or ""
+        plan = _derive_improvement_plan(gap, missing, summary)
+        scores["gap_analysis"] = gap
+        scores["missing_skills"] = missing
+        scores["improvement_plan"] = plan
+        m["gap_analysis"] = gap
+        m["missing_skills"] = missing
+        m["improvement_plan"] = plan
+
+
+def run_fair_match_pipeline(
+    resume_text: str,
+    jobs: list[dict],
+    *,
+    top_n: int = 20,
+    city: str = "",
+    attendance: str = "",
+) -> tuple[list[dict], dict]:
+    """招聘会撮合漏斗（fair_match.v1.json）。
+
+    Returns:
+        (matches, funnel)：funnel = {hard_filtered, pre_ranked, llm_scored}，
+        单调不增（hard_filtered ≥ pre_ranked ≥ llm_scored），契约判据。
+    """
+    resume_text = (resume_text or "").strip()
+    try:
+        top_n = max(1, min(int(top_n), 20))
+    except (TypeError, ValueError):
+        top_n = 20
+    funnel = {"hard_filtered": 0, "pre_ranked": 0, "llm_scored": 0}
+    if not resume_text or not jobs:
+        return [], funnel
+
+    # L0 硬过滤（零 LLM）
+    pool = hard_filter_jobs(jobs, city=city, attendance=attendance)
+    funnel["hard_filtered"] = len(pool)
+    if not pool:
+        return [], funnel
+
+    # L1 预排（零 LLM）→ top pre_ranked
+    ranked = pre_rank_jobs(resume_text, pool, FAIR_PRE_RANKED_MAX)
+    funnel["pre_ranked"] = len(ranked)
+
+    # L2 LLM 精评 top-K（批量 + 并发）
+    top_k = ranked[:FAIR_LLM_TOP_K]
+    funnel["llm_scored"] = len(top_k)
+    scores_list = _score_jobs_concurrently(resume_text, top_k)
+
+    # 组装（与 run_job_match_pipeline 同 item 形状，前端/报告复用）
+    results: list[dict] = []
+    for job, score in zip(top_k, scores_list):
+        jd_text = str(job.get("description") or "")[:4000]
+        results.append({
+            "job_id": job.get("id", ""),
+            "title": job.get("title", ""),
+            "company": job.get("company", ""),
+            "location": job.get("location", ""),
+            "salary_range": job.get("salary_range", ""),
+            "description": jd_text,
+            "jd_snapshot": jd_text,
+            "scores": score,
+            "reason": score.get("summary", ""),
+            "matched_skills": score.get("keywords", []),
+            "missing_skills": score.get("missing_skills", []),
+            "fit_bullets": score.get("fit_bullets", []),
+            "gap_analysis": [],
+            "improvement_plan": "",
+        })
+
+    # L3 排序取 Top-N → gap 补全（rank 由路由层在 jobfair 重排后赋 1..N）
+    results.sort(key=lambda m: m["scores"]["overall"], reverse=True)
+    matches = results[:top_n]
+    enrich_gaps_batch(resume_text, matches)
+    return matches, funnel

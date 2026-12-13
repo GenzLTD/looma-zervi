@@ -17,6 +17,7 @@ Endpoints:
   POST /v1/jobs/parse     - Parse plain job description text to structured data
   POST /v1/jobs/match     - Match resume to job listings via multi-dimension LLM scoring
 """
+import functools
 import io
 import json
 import logging
@@ -782,8 +783,94 @@ def _apply_jobfair_match_priority(matches: list[dict]) -> list[dict]:
     )
 
 
+def _persist_fair_match_report(
+    *,
+    user_id: str,
+    resume_text: str,
+    resume_id_in: str,
+    matches: list[dict],
+    funnel: dict,
+    scene: str,
+    top_n: int,
+) -> str | None:
+    """撮合结果落 match_reports（report_type='fair_match'）。
+
+    契约（fair_match.v1.json）：rank_order 1..N 连续（rank_start=1）、metadata
+    带 funnel/scene 快照、回读走 GET /v1/match-reports/<report_id>。
+    落库失败不阻断响应（report_id 返回 null），只记日志。
+    """
+    try:
+        from src.reports.match_report_manager import MatchReportManager
+
+        scores = [float((m.get("scores") or {}).get("overall") or 0) for m in matches]
+        report = MatchReportManager(current_app._db).create_report(
+            user_id=user_id,
+            resume_text=resume_text,
+            matches=matches,
+            title=f"招聘会撮合推荐 · Top {len(matches)}",
+            summary=(
+                f"漏斗撮合 {funnel.get('hard_filtered', 0)} 岗过滤 → "
+                f"LLM 精评 {funnel.get('llm_scored', 0)} 岗，推荐 Top {len(matches)}。"
+            ),
+            resume_id=resume_id_in,
+            extra_meta={
+                "report_type": "fair_match",
+                "pipeline_version": "fair_match_v1",
+                "funnel": funnel,
+                "scene": scene,
+                "top_n": top_n,
+                "max_score": max(scores) if scores else 0,
+                "avg_score": round(sum(scores) / len(scores), 1) if scores else 0,
+            },
+            rank_start=1,
+        )
+        report_id = report["id"]
+    except Exception as e:
+        logger.warning("fair match report persist skipped for %s: %s", user_id, e)
+        return None
+
+    try:
+        from src.thomas_core.compliance.audit import AuditLogger
+
+        AuditLogger().log_from_request(
+            actor=user_id,
+            action="report_generate",
+            resource_type="match_report",
+            resource_id=report_id,
+            metadata={"total_jobs": len(matches), "report_type": "fair_match"},
+        )
+    except Exception as e:
+        logger.warning("fair match report audit skipped: %s", e)
+    return report_id
+
+
+def _fair_mode_gate(fn):
+    """fair 模式登录门（fair_match.v1.json：未登录 → 401）。
+
+    装在 require_consent 内层之外（先于 consent 执行）：无 job_id 且无
+    job_description 即撮合请求，游客先拦 401 unauthorized；否则游客会被
+    consent 拦成 403 consent_required，与契约的 401 语义不符。
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        data = request.get_json(silent=True) or {}
+        fair_request = not (data.get("job_id") or "").strip() and not (
+            data.get("job_description") or ""
+        ).strip()
+        if fair_request:
+            uid = g.get("user_id")
+            tier = g.get("user_tier")
+            if not uid or uid == "guest-anon" or tier == "guest":
+                return jsonify(error="unauthorized", message="撮合推荐需登录后使用"), 401
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
 @jobs_bp.route("/match", methods=["POST"])
 @optional_auth
+@_fair_mode_gate
 @require_consent("jobseeker_core")
 def job_match():
     """Match a resume to job listings via multi-dimension LLM scoring.
@@ -794,6 +881,13 @@ def job_match():
       - job_id:             optional — match against a single persisted job
       - job_description:    optional — match against ad-hoc job text
       - scene:              optional — "jobfair" 开启现场优先策略（需 JOBFAIR_ENABLED）
+      - top_n:              fair mode only — 1..20，默认 20
+      - city:               fair mode only — L0 硬过滤（job.location 包含匹配）
+      - attendance:         fair mode only — online_offline | online_only（companies 富化）
+
+    fair mode（撮合，fair_match.v1.json）：无 job_id 且无 job_description 时进入。
+    要求登录；漏斗 L0 硬过滤→L1 预排→L2 LLM top-K→L3 Top-N；响应含
+    report_id/funnel，报告可经 GET /v1/match-reports/<report_id> 回读。
     """
     data = request.get_json() or {}
     resume_text = data.get("resume_text", "").strip()
@@ -801,6 +895,32 @@ def job_match():
 
     user_id = g.get("user_id", "guest-anon")
     tier = g.get("user_tier", "guest")
+
+    # fair mode（招聘会撮合推荐，contracts/jobs/fair_match.v1.json）：
+    # 无 job_id 且无 job_description 即撮合模式——游客已在 _fair_mode_gate 拦 401。
+    # 旧全库路径（_get_persisted_jobs() 全量喂逐岗串行 LLM，3418 岗 ≈2.7h）
+    # 由漏斗管道取代。
+    fair_mode = not (data.get("job_id") or "").strip() and not (
+        data.get("job_description") or ""
+    ).strip()
+    fair_top_n = 20
+    fair_city = ""
+    fair_attendance = ""
+    if fair_mode:
+        raw_top_n = data.get("top_n")
+        try:
+            fair_top_n = int(raw_top_n) if raw_top_n is not None else 20
+        except (TypeError, ValueError):
+            return jsonify(error="bad_request", message="top_n 必须为整数"), 400
+        if not 1 <= fair_top_n <= 20:
+            return jsonify(error="bad_request", message="top_n 取值范围 1..20"), 400
+        fair_city = (data.get("city") or "").strip()
+        fair_attendance = (data.get("attendance") or "").strip()
+        if fair_attendance and fair_attendance not in ("online_offline", "online_only"):
+            return jsonify(
+                error="bad_request",
+                message="attendance 仅支持 online_offline | online_only",
+            ), 400
 
     # HarmonyOS 主链路：允许只传 resume_id，服务端按归属校验后取简历全文
     if not resume_text and resume_id_in:
@@ -855,17 +975,27 @@ def job_match():
         if not target_jobs:
             return jsonify(error="not_found", message=f"职位 {job_id_filter} 不存在"), 404
     else:
-        # Match against all available jobs
+        # fair mode 取池：全量 persisted（漏斗在管道内做，不再逐岗串行 LLM）
         persisted = _get_persisted_jobs()
         target_jobs = persisted if persisted else _fallback_jobs()
+        if fair_attendance and target_jobs:
+            # attendance 过滤需要 companies 表富化（L0 硬过滤的 job.attendance 来源）
+            comp_by_name = _jobfair_company_map()
+            for j in target_jobs:
+                j["attendance"] = (
+                    (comp_by_name.get(j.get("company") or "") or {}).get("attendance") or ""
+                )
 
     if not target_jobs:
-        return jsonify(
+        no_jobs_body = dict(
             error="no_jobs",
             message="暂无职位可匹配：请先在「上传JD」解析/上传职位，或指定 job_description",
             matches=[],
             total_evaluated=0,
-        ), 400
+        )
+        if fair_mode:
+            no_jobs_body["funnel"] = {"hard_filtered": 0, "pre_ranked": 0, "llm_scored": 0}
+        return jsonify(**no_jobs_body), 400
 
     # Quota check
     quota_result = consume_with_boost(user_id, tier, RESOURCE_JOB_MATCH)
@@ -873,42 +1003,105 @@ def job_match():
         return _quota_exceeded_response(tier)
 
     try:
-        from src.pipeline.job_match_pipeline import run_job_match_pipeline
-        matches, total = run_job_match_pipeline(
-            resume_text=resume_text,
-            jobs=target_jobs,
-        )
+        if fair_mode:
+            from src.pipeline.job_match_pipeline import run_fair_match_pipeline
+
+            matches, funnel = run_fair_match_pipeline(
+                resume_text,
+                target_jobs,
+                top_n=fair_top_n,
+                city=fair_city,
+                attendance=fair_attendance,
+            )
+            total = funnel["llm_scored"]
+            if not matches:
+                return jsonify(
+                    error="no_jobs",
+                    message="筛选条件下暂无可匹配职位，可调整 city/attendance 后重试",
+                    matches=[],
+                    total_evaluated=0,
+                    funnel=funnel,
+                ), 400
+        else:
+            from src.pipeline.job_match_pipeline import run_job_match_pipeline
+
+            matches, total = run_job_match_pipeline(
+                resume_text=resume_text,
+                jobs=target_jobs,
+            )
+            funnel = None
 
         # ── Trust Bridge: record match interaction ──
         if user_id and user_id != "guest-anon" and matches:
             _record_match_trust(user_id, matches)
-            # Timeline: job match scan (Harmony / Web 求职主路径)
-            try:
-                from src.timeline.events import record_match_scan
-                scores = [
-                    float(m.get("overall_score") or m.get("match_score") or 0)
-                    for m in matches
-                ]
-                record_match_scan(
-                    current_app._db,
-                    user_id,
-                    report_id=f"jobs_match_{user_id}_{int(time.time())}",
-                    total_jobs=total,
-                    max_score=max(scores) if scores else 0.0,
-                    avg_score=(sum(scores) / len(scores)) if scores else 0.0,
-                    pipeline_version="jobs_match",
-                    has_resume_id=False,
-                )
-            except Exception as e:
-                logger.warning("timeline: match_scan skipped for %s: %s", user_id, e)
+            # Timeline: job match scan（非 fair 路径；fair 落报告后用真实 report_id 记）
+            if not fair_mode:
+                try:
+                    from src.timeline.events import record_match_scan
+                    scores = [
+                        float(m.get("overall_score") or m.get("match_score") or 0)
+                        for m in matches
+                    ]
+                    record_match_scan(
+                        current_app._db,
+                        user_id,
+                        report_id=f"jobs_match_{user_id}_{int(time.time())}",
+                        total_jobs=total,
+                        max_score=max(scores) if scores else 0.0,
+                        avg_score=(sum(scores) / len(scores)) if scores else 0.0,
+                        pipeline_version="jobs_match",
+                        has_resume_id=False,
+                    )
+                except Exception as e:
+                    logger.warning("timeline: match_scan skipped for %s: %s", user_id, e)
 
         # 招聘会现场优先：仅 scene=jobfair 且开关打开时标注并重排，分数不动。
         if matches and _jobfair_match_requested(data):
             matches = _apply_jobfair_match_priority(matches)
 
+        report_id = None
+        if fair_mode:
+            # rank 在 jobfair 重排后赋值：1..N 连续无空档（契约判据）
+            for idx, m in enumerate(matches, 1):
+                m["rank"] = idx
+            report_id = _persist_fair_match_report(
+                user_id=user_id,
+                resume_text=resume_text,
+                resume_id_in=resume_id_in,
+                matches=matches,
+                funnel=funnel or {},
+                scene=(data.get("scene") or "").strip(),
+                top_n=fair_top_n,
+            )
+            try:
+                from src.timeline.events import record_match_scan
+
+                scores = [
+                    float((m.get("scores") or {}).get("overall") or 0) for m in matches
+                ]
+                record_match_scan(
+                    current_app._db,
+                    user_id,
+                    report_id=report_id or f"fair_match_{user_id}_{int(time.time())}",
+                    total_jobs=total,
+                    max_score=max(scores) if scores else 0.0,
+                    avg_score=(sum(scores) / len(scores)) if scores else 0.0,
+                    pipeline_version="fair_match_v1",
+                    has_resume_id=bool(resume_id_in),
+                )
+            except Exception as e:
+                logger.warning("timeline: fair match_scan skipped for %s: %s", user_id, e)
+
+        if fair_mode:
+            return jsonify(
+                matches=matches,
+                total_evaluated=total,
+                funnel=funnel,
+                report_id=report_id,
+            )
         return jsonify(matches=matches, total_evaluated=total)
     except Exception as e:
-        logger.error(f"Job match failed: {e}")
+        logger.exception("Job match failed")
         return jsonify(error="match_failed", message=str(e)), 500
 
 

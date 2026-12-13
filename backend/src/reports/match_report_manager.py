@@ -49,7 +49,18 @@ class MatchReportManager:
         title: str = "",
         summary: str = "",
         resume_id: str = "",
+        extra_meta: dict | None = None,
+        rank_start: int = 0,
     ) -> dict:
+        """落一份匹配报告。
+
+        extra_meta:  合入 metadata 的附加键（report_type / funnel / scene 等），
+                     可覆盖默认 meta 键（如 pipeline_version / max_score）。
+        rank_start:  match_report_items.rank_order 起始值。默认 0（历史行为：
+                     投递报告 / 手工 POST 报告均为 0 基）；撮合报告
+                     （fair_match.v1.json）传 1 —— rank_order 1..N 连续无空档
+                     是契约判据。
+        """
         if not matches:
             raise ValueError("matches_required")
 
@@ -67,6 +78,8 @@ class MatchReportManager:
             "max_score": max(scores) if scores else 0,
             "avg_score": round(sum(scores) / len(scores), 1) if scores else 0,
         }
+        if extra_meta:
+            meta.update(extra_meta)
         if not title:
             title = f"{now[:10]} 求职匹配报告"
         if not summary:
@@ -93,7 +106,7 @@ class MatchReportManager:
                 ),
             )
             for idx, match in enumerate(matches):
-                self._insert_item(conn, report_id, match, idx, now)
+                self._insert_item(conn, report_id, match, idx + rank_start, now)
 
         return self.get_report(report_id, user_id=user_id)  # type: ignore[return-value]
 
