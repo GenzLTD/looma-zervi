@@ -14,6 +14,7 @@ CREATE TABLE users (
     tier            TEXT DEFAULT 'free',       -- free | supporter | pro
     role            TEXT DEFAULT 'user',       -- user | admin
     is_early_adopter INTEGER DEFAULT 0,
+    deleted_at      TEXT,                      -- US1 agc-release-readiness: 软删标记（NULL=正常；非 NULL=已注销匿名化时间）
     created_at      TEXT DEFAULT (datetime('now')),
     updated_at      TEXT DEFAULT (datetime('now'))
 );

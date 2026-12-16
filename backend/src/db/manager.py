@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS users (
     tier            TEXT DEFAULT 'free',       -- free | supporter | pro
     role            TEXT DEFAULT 'user',       -- user | admin
     is_early_adopter INTEGER DEFAULT 0,
+    deleted_at      TEXT,                      -- US1 agc-release-readiness: 软删标记（NULL=正常；非 NULL=已注销匿名化时间）
     created_at      TEXT DEFAULT (datetime('now')),
     updated_at      TEXT DEFAULT (datetime('now'))
 );
@@ -891,6 +892,32 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_time ON audit_logs(created_at);
 
 -- ============================================
+-- Compliance: account_deletions (joint — US1 agc-release-readiness 注销审计)
+-- 隐私政策承诺留存 ≥6 个月（不物理清除即满足）；email_before 脱敏存储。
+-- ============================================
+CREATE TABLE IF NOT EXISTS account_deletions (
+    id              TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL,
+    email_before    TEXT,                      -- 脱敏邮箱（保留首部前缀+域名，如 be***@looma.test）
+    requested_at    TEXT,
+    completed_at    TEXT,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_account_deletions_user ON account_deletions(user_id);
+CREATE INDEX IF NOT EXISTS idx_account_deletions_time ON account_deletions(completed_at);
+
+-- ============================================
+-- Ops: app_config (US3 agc-release-readiness 运营键值配置)
+-- 无行 = 关闭（fail-safe）；首条键 jobfair_zone（招聘会专区显隐+元数据）。
+-- ============================================
+CREATE TABLE IF NOT EXISTS app_config (
+    key             TEXT PRIMARY KEY,
+    value           TEXT,                      -- JSON 字符串
+    updated_at      TEXT
+);
+
+-- ============================================
 -- Analytics: product_events (joint — PII-whitelisted)
 -- ============================================
 CREATE TABLE IF NOT EXISTS product_events (
@@ -1329,6 +1356,17 @@ class DatabaseManager(CoreDB):
                 logger.warning(
                     "Migration UNIQUE INDEX idx_users_principal_sub failed: %s", e
                 )
+
+            # Migration: US1 agc-release-readiness —— users.deleted_at 软删列。
+            # 注销（匿名化）后 deleted_at 非 NULL；_resolve_user 视同用户不存在 →
+            # 存量 JWT 全部天然失效（无需 token 黑名单）。
+            try:
+                conn.execute("ALTER TABLE users ADD COLUMN deleted_at TEXT")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e):
+                    logger.warning(
+                        "Migration ALTER TABLE users ADD COLUMN deleted_at failed: %s", e
+                    )
 
             # ============================================================
             # Migration: 驾驶员 / 多租户（清单 §1.1 ~ §1.5）

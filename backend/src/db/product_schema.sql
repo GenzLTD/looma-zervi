@@ -898,3 +898,31 @@ CREATE TABLE jobfair_event_companies (
     FOREIGN KEY (company_id) REFERENCES companies(id),
     UNIQUE(event_id, company_id)
 );
+
+-- ============================================
+-- US1 agc-release-readiness: account_deletions（注销审计）
+-- 写入方为宿主 account 路由（/v1/account/delete）；email_before 脱敏存储；
+-- 隐私政策承诺留存 ≥6 个月（不物理清除即满足）。
+-- ============================================
+CREATE TABLE account_deletions (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL,
+    email_before TEXT,                          -- 脱敏邮箱（保留首部前缀+域名，如 be***@looma.test）
+    requested_at TEXT,
+    completed_at TEXT,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+CREATE INDEX idx_account_deletions_user ON account_deletions(user_id);
+CREATE INDEX idx_account_deletions_time ON account_deletions(completed_at);
+
+-- ============================================
+-- US3 agc-release-readiness: app_config（运营键值配置）
+-- 无行 = 关闭（fail-safe）；首条键 jobfair_zone（招聘会专区显隐+活动元数据）。
+-- 读取接口公开（GET /v1/app-config/jobfair），写入 admin（PUT）。
+-- ============================================
+CREATE TABLE app_config (
+    key        TEXT PRIMARY KEY,
+    value      TEXT,                            -- JSON 字符串
+    updated_at TEXT
+);

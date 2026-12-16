@@ -97,7 +97,29 @@ class CoreDB:
         _ensure("profile")
         if include_product:
             _ensure("product")
+        # US1 agc-release-readiness：split 模式下 ensure_scope 只执行 CREATE IF NOT EXISTS
+        # 的 scope DDL，不给既有表加列 —— users.deleted_at 软删列在这里幂等补上。
+        self.ensure_soft_delete_column()
         return info
+
+    def ensure_soft_delete_column(self) -> None:
+        """US1 agc-release-readiness：users.deleted_at 软删列的幂等迁移。
+
+        split 模式（THOMAS_SCHEMA_SPLIT=1，默认）下 `DatabaseManager.init_schema()`
+        的迁移块不跑；宿主（run.py）与核（run_core.py）启动时各调一次本方法补列，
+        重复列（duplicate column）静默吞掉，幂等安全。内存库跳过（由 legacy
+        init_schema 全量建表）。
+        """
+        if self._is_memory:
+            return
+        with self.get_conn() as conn:
+            try:
+                conn.execute("ALTER TABLE users ADD COLUMN deleted_at TEXT")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e):
+                    logger.warning(
+                        "Migration ALTER TABLE users ADD COLUMN deleted_at failed: %s", e
+                    )
 
     @contextmanager
     def get_conn(self):

@@ -268,6 +268,8 @@ def create_app(env="development"):
     from src.api.routes.enterprise_routes import enterprise_bp
     from src.api.routes.job_post_routes import job_post_bp
     from src.thomas_core.routes.ask_routes import ask_bp
+    from src.thomas_core.routes.account_routes import account_bp  # US1: 端内注销（匿名化）
+    from src.api.routes.app_config_routes import app_config_bp  # US3: 招聘会专区远程开关
     from src.api.routes.jobs_routes import jobs_bp
     from src.api.routes.application_routes import application_bp
     from src.api.routes.resume_routes import resume_bp
@@ -311,6 +313,8 @@ def create_app(env="development"):
     else:
         app.register_blueprint(auth_bp, url_prefix="/v1/auth")
     app.register_blueprint(game_bp, url_prefix="/v1/game")
+    app.register_blueprint(account_bp, url_prefix="/v1/account")  # US1: POST /v1/account/delete
+    app.register_blueprint(app_config_bp, url_prefix="/v1")  # US3: /v1/app-config/jobfair
     app.register_blueprint(profile_bp, url_prefix="/v1/profile")
     app.register_blueprint(enterprise_bp, url_prefix="/v1/enterprise")
     app.register_blueprint(job_post_bp, url_prefix="/v1")
@@ -549,6 +553,10 @@ def create_app(env="development"):
             db = DatabaseManager(db_path)
             if not split or db_path == ":memory:":
                 db.init_schema()
+            else:
+                # split 模式不走 init_schema() 迁移块 —— US1 软删列在此幂等补上
+                # （legacy 分支由 init_schema 内的 ALTER 迁移块覆盖）。
+                db.ensure_soft_delete_column()
 
             # Auto-seed beta users in dev mode
             if app.config.get("FLASK_ENV") == "development":
