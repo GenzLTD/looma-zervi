@@ -5,15 +5,15 @@ import path from "path";
 
 /**
  * Dev API proxy target.
- * - Default: local zervi-rust gateway :3333（浏览器仍访问 :5174，由 Vite 转发）
- * - Flask :5200：VITE_PROXY_TARGET=http://127.0.0.1:5200
+ * - Default: local looma Flask :5200，与 106 生产同一套实现（浏览器仍访问 :5174，由 Vite 转发）
+ * - 终端机联调：VITE_PROXY_TARGET=http://127.0.0.1:3333
  * - 海外：VITE_PROXY_TARGET=https://api.genz.ltd （保持 VITE_API_BASE 为空，避免浏览器跨域）
  * - 若设置了 VITE_API_BASE，浏览器会直接打那个地址（需要 CORS）。
  */
 const proxyTarget =
   process.env.VITE_PROXY_TARGET ||
   process.env.VITE_API_BASE ||
-  "http://127.0.0.1:3333";
+  "http://127.0.0.1:5200";
 
 export default defineConfig({
   plugins: [
