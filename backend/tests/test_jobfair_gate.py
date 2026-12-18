@@ -33,6 +33,7 @@ def test_disabled_jobfair_leaves_product_routes(monkeypatch):
     assert client.post("/v1/auth/sms/send-code", json={"phone": "13800001111"}).status_code == 404
     assert client.get("/v1/companies").status_code == 404
     assert client.post("/v1/jobfair/events", json={"name": "南粤"}).status_code == 404
+    assert client.get("/v1/jobfair/events").status_code == 404
 
     listed = client.get("/v1/jobs/list")
     assert listed.status_code == 200
@@ -111,3 +112,41 @@ def test_organizer_roster_is_the_only_id_number_list(client):
         f"/v1/jobfair/events/{event_id}/appointments", headers=seeker_headers
     )
     assert still_denied.status_code == 403
+
+
+def test_organizer_can_list_and_close_an_event(client):
+    _organizer_id, organizer_headers = _register(client, "fair-closer@test.com")
+    _seeker_id, seeker_headers = _register(client, "fair-outsider@test.com")
+
+    created = client.post(
+        "/v1/jobfair/events",
+        headers=organizer_headers,
+        json={"name": "可关闭的一场", "starts_at": "2026-12-01", "ends_at": "2026-12-31"},
+    )
+    assert created.status_code == 201, created.get_json()
+    event_id = created.get_json()["event"]["id"]
+
+    listed = client.get("/v1/jobfair/events", headers=organizer_headers)
+    assert listed.status_code == 200, listed.get_json()
+    names = [row["name"] for row in listed.get_json()["events"]]
+    assert "可关闭的一场" in names
+
+    hidden = client.get("/v1/jobfair/events", headers=seeker_headers)
+    assert hidden.status_code == 200
+    assert all(row["id"] != event_id for row in hidden.get_json()["events"])
+
+    denied = client.post(f"/v1/jobfair/events/{event_id}/close", headers=seeker_headers)
+    assert denied.status_code == 403
+
+    closed = client.post(f"/v1/jobfair/events/{event_id}/close", headers=organizer_headers)
+    assert closed.status_code == 200, closed.get_json()
+    assert closed.get_json()["status"] == "closed"
+
+    detail = client.get(f"/v1/jobfair/events/{event_id}", headers=organizer_headers)
+    assert detail.status_code == 200, detail.get_json()
+    assert detail.get_json()["event"]["status"] == "closed"
+    assert "appointments" not in detail.get_json()["event"]
+
+    opened = client.post(f"/v1/jobfair/events/{event_id}/open", headers=organizer_headers)
+    assert opened.status_code == 200
+    assert opened.get_json()["status"] == "open"

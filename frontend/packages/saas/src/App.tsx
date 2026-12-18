@@ -38,6 +38,8 @@ import CandidateDetail from "./features/candidates/CandidateDetail";
 import ConsentSettings from "./features/settings/ConsentSettings";
 import Mbti from "./features/personality/Mbti";
 import NavigatorMemory from "./features/personality/NavigatorMemory";
+import Applications from "./features/hr/Applications";
+import JobfairManage from "./features/hr/JobfairManage";
 import TrustProfile from "./features/trust/TrustProfile";
 import TrustVerify from "./features/trust/TrustVerify";
 import AdminDashboard from "./features/admin/AdminDashboard";
@@ -96,6 +98,7 @@ export default function App() {
               <Route path="/poetry" element={<FeatureGuard><Poetry /></FeatureGuard>} />
               <Route path="/poetry/challenge" element={<FeatureGuard><Challenge /></FeatureGuard>} />
               <Route path="/jobs" element={<FeatureGuard><Jobs /></FeatureGuard>} />
+              <Route path="/applications" element={<FeatureGuard><Applications /></FeatureGuard>} />
               <Route path="/resume" element={<FeatureGuard><Resume /></FeatureGuard>} />
               <Route path="/reports" element={<FeatureGuard><Reports /></FeatureGuard>} />
               <Route path="/trust" element={<FeatureGuard><TrustProfile /></FeatureGuard>} />
@@ -106,6 +109,7 @@ export default function App() {
               <Route path="/navigator" element={<FeatureGuard><NavigatorMemory /></FeatureGuard>} />
               <Route element={<SaasAdminGuard />}>
                 <Route path="/admin" element={<FeatureGuard><AdminDashboard /></FeatureGuard>} />
+                <Route path="/jobfair" element={<FeatureGuard><JobfairManage /></FeatureGuard>} />
               </Route>
             </Route>
           </Route>

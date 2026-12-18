@@ -3624,30 +3624,168 @@ END;
             ).fetchone()["cnt"]
 
             # ── Activity counts ──
-            total_queries = conn.execute(
-                "SELECT COUNT(*) as cnt FROM product_events WHERE event_name = 'quiz_complete'"
-            ).fetchone()["cnt"]
-
-            def _safe_count(table: str) -> int:
+            # 问答、简历、职位、匹配都在现用表里。旧表 resumes/jobs/job_matches 已不存在，
+            # 读不到时不能再记成 0。
+            def _safe_count(sql: str, params: tuple = ()) -> int:
                 try:
-                    return conn.execute(
-                        f"SELECT COUNT(*) as cnt FROM {table}"
-                    ).fetchone()["cnt"]
+                    return conn.execute(sql, params).fetchone()["cnt"]
                 except Exception:
                     return 0
 
-            total_resumes = _safe_count("resumes")
-            total_jobs = _safe_count("jobs")
-            total_matches = _safe_count("job_matches")
-            total_poems = _safe_count("poems")
+            total_queries = _safe_count("SELECT COUNT(*) as cnt FROM query_logs")
+            total_quiz_complete = _safe_count(
+                "SELECT COUNT(*) as cnt FROM product_events WHERE event_name = 'quiz_complete'"
+            )
+            total_resumes = _safe_count(
+                "SELECT COUNT(*) as cnt FROM documents WHERE doc_type = 'resume'"
+            )
+            total_jobs = _safe_count(
+                "SELECT COUNT(*) as cnt FROM documents WHERE doc_type = 'job' AND status = 'processed'"
+            )
+            total_matches = _safe_count(
+                "SELECT COUNT(*) as cnt FROM match_reports WHERE status != 'deleted'"
+            )
+            total_match_items = _safe_count("SELECT COUNT(*) as cnt FROM match_report_items")
+            total_poems = _safe_count("SELECT COUNT(*) as cnt FROM poems")
+            total_applications = _safe_count("SELECT COUNT(*) as cnt FROM applications")
+            submitted_applications = _safe_count(
+                "SELECT COUNT(*) as cnt FROM applications WHERE status = 'submitted'"
+            )
+            open_fairs = _safe_count(
+                "SELECT COUNT(*) as cnt FROM jobfair_events WHERE status = 'open'"
+            )
+            closed_fairs = _safe_count(
+                "SELECT COUNT(*) as cnt FROM jobfair_events WHERE status = 'closed'"
+            )
+            fair_companies = _safe_count("SELECT COUNT(*) as cnt FROM jobfair_event_companies")
+            companies = _safe_count("SELECT COUNT(*) as cnt FROM companies")
+            seeking_active = _safe_count(
+                "SELECT COUNT(*) as cnt FROM seeking_sessions WHERE status = 'active'"
+            )
+            narrative_sessions = _safe_count("SELECT COUNT(*) as cnt FROM narrative_sessions")
+            navigator_memories = _safe_count("SELECT COUNT(*) as cnt FROM navigator_memories")
 
-            # ── Daily active users (7-day window) ──
+            query_window = {"count": 0, "avg_ms": 0, "rated": 0}
+            try:
+                row = conn.execute(
+                    """SELECT COUNT(*) as cnt,
+                              AVG(response_time_ms) as avg_ms,
+                              SUM(CASE WHEN rating IS NOT NULL THEN 1 ELSE 0 END) as rated
+                       FROM query_logs
+                       WHERE created_at >= datetime('now', '-7 days')"""
+                ).fetchone()
+                query_window = {
+                    "count": row["cnt"] or 0,
+                    "avg_ms": round(row["avg_ms"] or 0),
+                    "rated": row["rated"] or 0,
+                }
+            except Exception:
+                pass
+
+            llm_window = {"calls": 0, "errors": 0, "tokens_in": 0, "tokens_out": 0, "avg_latency_ms": 0}
+            llm_by_provider = []
+            try:
+                row = conn.execute(
+                    """SELECT COUNT(*) as calls,
+                              SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) as errors,
+                              SUM(tokens_in) as tokens_in,
+                              SUM(tokens_out) as tokens_out,
+                              AVG(latency_ms) as avg_latency_ms
+                       FROM llm_usage
+                       WHERE created_at >= datetime('now', '-7 days')"""
+                ).fetchone()
+                llm_window = {
+                    "calls": row["calls"] or 0,
+                    "errors": row["errors"] or 0,
+                    "tokens_in": row["tokens_in"] or 0,
+                    "tokens_out": row["tokens_out"] or 0,
+                    "avg_latency_ms": round(row["avg_latency_ms"] or 0),
+                }
+                llm_by_provider = [
+                    {
+                        "provider": r["provider"],
+                        "calls": r["calls"],
+                        "errors": r["errors"] or 0,
+                    }
+                    for r in conn.execute(
+                        """SELECT provider, COUNT(*) as calls,
+                                  SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) as errors
+                           FROM llm_usage
+                           WHERE created_at >= datetime('now', '-7 days')
+                           GROUP BY provider
+                           ORDER BY calls DESC"""
+                    ).fetchall()
+                ]
+            except Exception:
+                pass
+
+            consent_rows = []
+            try:
+                consent_rows = [
+                    {"scope": r["scope"], "granted": r["granted"]}
+                    for r in conn.execute(
+                        """SELECT scope, COUNT(*) as granted
+                           FROM consents
+                           WHERE status = 'granted'
+                           GROUP BY scope
+                           ORDER BY scope"""
+                    ).fetchall()
+                ]
+            except Exception:
+                pass
+
+            event_rows = []
+            try:
+                event_rows = [
+                    {"name": r["event_name"], "count": r["cnt"]}
+                    for r in conn.execute(
+                        """SELECT event_name, COUNT(*) as cnt
+                           FROM product_events
+                           WHERE created_at >= datetime('now', '-30 days')
+                           GROUP BY event_name
+                           ORDER BY cnt DESC"""
+                    ).fetchall()
+                ]
+            except Exception:
+                pass
+
+            collection = [
+                {"key": "users", "label": "注册用户", "count": total_users},
+                {"key": "jobs", "label": "在招职位", "count": total_jobs},
+                {"key": "resumes", "label": "简历文档", "count": total_resumes},
+                {"key": "match_reports", "label": "匹配报告", "count": total_matches},
+                {"key": "match_report_items", "label": "匹配明细", "count": total_match_items},
+                {"key": "query_logs", "label": "问答记录", "count": total_queries},
+                {"key": "llm_usage", "label": "模型调用", "count": _safe_count("SELECT COUNT(*) as cnt FROM llm_usage")},
+                {"key": "applications", "label": "投递记录", "count": total_applications},
+                {"key": "companies", "label": "企业", "count": companies},
+                {"key": "jobfair_events", "label": "招聘会", "count": open_fairs + closed_fairs},
+                {"key": "consents", "label": "授权记录", "count": _safe_count("SELECT COUNT(*) as cnt FROM consents")},
+                {"key": "product_events", "label": "产品事件", "count": _safe_count("SELECT COUNT(*) as cnt FROM product_events")},
+                {"key": "narrative_sessions", "label": "叙事会话", "count": narrative_sessions},
+                {"key": "navigator_memories", "label": "对话记忆", "count": navigator_memories},
+                {"key": "seeking_sessions", "label": "求职会话", "count": _safe_count("SELECT COUNT(*) as cnt FROM seeking_sessions")},
+                {"key": "quota_records", "label": "配额记录", "count": _safe_count("SELECT COUNT(*) as cnt FROM quota_records")},
+                {"key": "timeline_events", "label": "时间线", "count": _safe_count("SELECT COUNT(*) as cnt FROM timeline_events")},
+                {"key": "narrative_feedback", "label": "叙事反馈", "count": _safe_count("SELECT COUNT(*) as cnt FROM narrative_feedback")},
+                {"key": "quiz_sessions", "label": "答题会话", "count": _safe_count("SELECT COUNT(*) as cnt FROM quiz_sessions")},
+            ]
+            for item in collection:
+                item["ready"] = item["count"] > 0
+
+            # ── Daily active users (7-day window, including days with no events) ──
             dau_rows = conn.execute(
-                """SELECT date(created_at) as day, COUNT(DISTINCT user_id) as cnt
-                   FROM product_events
-                   WHERE created_at >= date('now', '-7 days')
-                   GROUP BY day
-                   ORDER BY day DESC"""
+                """WITH RECURSIVE days(day) AS (
+                       SELECT date('now', '-6 days')
+                       UNION ALL
+                       SELECT date(day, '+1 day') FROM days WHERE day < date('now')
+                   )
+                   SELECT days.day as day, COUNT(DISTINCT product_events.user_id) as cnt
+                   FROM days
+                   LEFT JOIN product_events
+                     ON date(product_events.created_at) = days.day
+                   GROUP BY days.day
+                   ORDER BY days.day"""
             ).fetchall()
             dau_trend = [{"day": r["day"], "count": r["cnt"]} for r in dau_rows]
 
@@ -3689,12 +3827,29 @@ END;
             },
             "activity": {
                 "total_queries": total_queries,
+                "total_quiz_complete": total_quiz_complete,
                 "total_resumes": total_resumes,
                 "total_jobs": total_jobs,
                 "total_matches": total_matches,
+                "total_match_items": total_match_items,
                 "total_poems": total_poems,
+                "total_applications": total_applications,
+                "submitted_applications": submitted_applications,
+                "open_fairs": open_fairs,
+                "closed_fairs": closed_fairs,
+                "fair_companies": fair_companies,
+                "companies": companies,
+                "seeking_active": seeking_active,
+                "narrative_sessions": narrative_sessions,
+                "navigator_memories": navigator_memories,
+                "queries_7d": query_window,
+                "llm_7d": llm_window,
+                "llm_by_provider": llm_by_provider,
+                "consents_granted": consent_rows,
+                "events_30d": event_rows,
                 "dau_trend": dau_trend,
             },
+            "collection": collection,
             "system": {
                 "db_size_bytes": db_size_bytes,
                 "db_size_mb": round(db_size_bytes / (1024 * 1024), 2),

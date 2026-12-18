@@ -11,7 +11,8 @@ export type ConsentScope =
   | "profile_share"
   | "ask_rag"
   | "mbti_analyze"
-  | "navigator_memory";
+  | "navigator_memory"
+  | "application_submit";
 
 /** Three product tiers for the jobseeker main path */
 export type PrimaryConsentScope =

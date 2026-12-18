@@ -58,6 +58,7 @@ export default function Sidebar() {
         minTier: "supporter",
       },
       { path: "/jobs", labelKey: IS_OVERSEAS ? "nav.jobsOverseas" : "nav.jobs", icon: "◈" },
+      { path: "/applications", labelKey: "nav.applications", icon: "▣" },
       { path: "/resume", labelKey: "nav.resume", icon: "◈" },
       { path: "/reports", labelKey: "nav.reports", icon: "◆" },
       { path: "/mbti", labelKey: "nav.mbti", icon: "◌" },
@@ -65,6 +66,7 @@ export default function Sidebar() {
       { path: "/settings/consent", labelKey: "nav.consent", icon: "🛡" },
     ];
     if (isAdmin(user?.role)) {
+      items.push({ path: "/jobfair", labelKey: "nav.jobfair", icon: "▤" });
       items.push({ path: "/admin", labelKey: "nav.admin", icon: "⚙" });
     }
     return items.filter(

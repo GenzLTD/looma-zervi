@@ -10,6 +10,7 @@
  */
 import { useEffect, useCallback } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
+import { isAdmin } from "@looma/shared-core";
 import { useSaasAuthStore } from "../../features/auth/authStore";
 
 interface NavItem {
@@ -23,6 +24,7 @@ const NAV_ITEMS: NavItem[] = [
   { path: "/query", label: "AI 对话", icon: "💬" },
   { path: "/poetry", label: "诗意空间", icon: "📝" },
   { path: "/jobs", label: "职位匹配", icon: "🎯" },
+  { path: "/applications", label: "投递管理", icon: "▣" },
   { path: "/resume", label: "简历解析", icon: "📄" },
   { path: "/candidates", label: "候选人", icon: "👥" },
   { path: "/reports", label: "报表", icon: "📈" },
@@ -30,6 +32,7 @@ const NAV_ITEMS: NavItem[] = [
   { path: "/navigator", label: "对话记忆", icon: "◎" },
   { path: "/pricing", label: "定价", icon: "💎" },
   { path: "/settings/consent", label: "隐私设置", icon: "🔒" },
+  { path: "/jobfair", label: "招聘会", icon: "▤" },
 ];
 
 interface MobileDrawerProps {
@@ -138,7 +141,7 @@ export default function MobileDrawer({ open, onClose }: MobileDrawerProps) {
             gap: "2px",
           }}
         >
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((item) => item.path !== "/jobfair" || isAdmin(user?.role)).map((item) => {
             const active = isActive(item.path);
             return (
               <button

@@ -14,9 +14,7 @@ import { createSaasApiClient } from "../../api/saasApiClient";
 
 function formatNumber(n: number | undefined | null): string {
   if (n == null) return "—";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
+  return n.toLocaleString("zh-CN");
 }
 
 /** Display 0-100 percentage (backend returns percentage value directly) */
@@ -320,26 +318,24 @@ export default function AdminDashboard() {
               value={formatNumber(stats?.activity.total_queries)}
             />
             <StatBadge
-              label="简历解析"
+              label="答题完成"
+              value={formatNumber(stats?.activity.total_quiz_complete)}
+            />
+            <StatBadge
+              label="简历文档"
               value={formatNumber(stats?.activity.total_resumes)}
             />
             <StatBadge
-              label="职位发布"
+              label="在招职位"
               value={formatNumber(stats?.activity.total_jobs)}
             />
             <StatBadge
-              label="匹配次数"
+              label="匹配报告"
               value={formatNumber(stats?.activity.total_matches)}
             />
             <StatBadge
               label="诗词收录"
               value={formatNumber(stats?.activity.total_poems)}
-            />
-            <StatBadge
-              label="数据表数"
-              value={health?.database.table_counts
-                ? Object.keys(health.database.table_counts).length
-                : "—"}
             />
           </div>
         </Card>
@@ -349,7 +345,7 @@ export default function AdminDashboard() {
       {stats?.activity.dau_trend && stats.activity.dau_trend.length > 0 && (
         <Card title="日活趋势（近7天）" className="mb-6">
           <div className="flex items-end gap-3 h-32">
-            {[...stats.activity.dau_trend].reverse().map((point) => (
+            {stats.activity.dau_trend.map((point) => (
               <div
                 key={point.day}
                 className="flex-1 flex flex-col items-center gap-1"
@@ -667,6 +663,109 @@ export default function AdminDashboard() {
         </div>
       </Card>
 
+      {/* ── Job loop, model usage, consent, events, collection ── */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+        <Card title="求职与招聘会">
+          <div className="grid grid-cols-2 gap-4">
+            <StatBadge label="进行中的求职期" value={formatNumber(stats?.activity.seeking_active)} />
+            <StatBadge label="投递记录" value={formatNumber(stats?.activity.total_applications)} />
+            <StatBadge label="仍有效的投递" value={formatNumber(stats?.activity.submitted_applications)} />
+            <StatBadge label="企业" value={formatNumber(stats?.activity.companies)} />
+            <StatBadge label="开放中的招聘会" value={formatNumber(stats?.activity.open_fairs)} />
+            <StatBadge label="已关闭的招聘会" value={formatNumber(stats?.activity.closed_fairs)} />
+            <StatBadge label="场次企业登记" value={formatNumber(stats?.activity.fair_companies)} />
+            <StatBadge label="匹配明细" value={formatNumber(stats?.activity.total_match_items)} />
+          </div>
+        </Card>
+        <Card title="近 7 天模型与问答">
+          <div className="grid grid-cols-2 gap-4">
+            <StatBadge label="模型调用" value={formatNumber(stats?.activity.llm_7d?.calls)} />
+            <StatBadge label="调用失败" value={formatNumber(stats?.activity.llm_7d?.errors)} color="var(--color-warning)" />
+            <StatBadge label="输入 token" value={formatNumber(stats?.activity.llm_7d?.tokens_in)} />
+            <StatBadge label="输出 token" value={formatNumber(stats?.activity.llm_7d?.tokens_out)} />
+            <StatBadge label="问答次数" value={formatNumber(stats?.activity.queries_7d?.count)} />
+            <StatBadge
+              label="问答平均耗时"
+              value={stats?.activity.queries_7d ? `${stats.activity.queries_7d.avg_ms} ms` : "—"}
+            />
+          </div>
+          {(stats?.activity.llm_by_provider?.length ?? 0) > 0 && (
+            <div className="mt-4 space-y-1">
+              {stats?.activity.llm_by_provider?.map((row) => (
+                <div key={row.provider} className="flex justify-between text-sm">
+                  <span style={{ color: "var(--color-text-secondary)" }}>{row.provider}</span>
+                  <span style={{ color: "var(--color-text-primary)" }}>
+                    {row.calls} 次 · 失败 {row.errors}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+        <Card title="当前有效授权">
+          {(stats?.activity.consents_granted?.length ?? 0) === 0 ? (
+            <p className="text-sm" style={{ color: "var(--color-text-muted)" }}>还没有授权记录</p>
+          ) : (
+            <div className="space-y-1">
+              {stats?.activity.consents_granted?.map((row) => (
+                <div key={row.scope} className="flex justify-between text-sm">
+                  <span style={{ color: "var(--color-text-secondary)" }}>{row.scope}</span>
+                  <span style={{ color: "var(--color-text-primary)" }}>{row.granted}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+        <Card title="近 30 天产品事件">
+          {(stats?.activity.events_30d?.length ?? 0) === 0 ? (
+            <p className="text-sm" style={{ color: "var(--color-text-muted)" }}>这 30 天没有产品事件</p>
+          ) : (
+            <div className="space-y-1">
+              {stats?.activity.events_30d?.map((row) => (
+                <div key={row.name} className="flex justify-between text-sm">
+                  <span style={{ color: "var(--color-text-secondary)" }}>{row.name}</span>
+                  <span style={{ color: "var(--color-text-primary)" }}>{row.count}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+
+      <Card title="采集覆盖" className="mb-6">
+        <p className="text-xs mb-3" style={{ color: "var(--color-text-muted)" }}>
+          这些是后续分析和需求迭代可以直接用的汇总。没有记录的项会标成未采集，不展示问答原文、简历正文或证件号。
+        </p>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr style={{ borderBottom: "1px solid var(--color-border)" }}>
+                <th className="text-left py-2 pr-4" style={{ color: "var(--color-text-muted)" }}>数据</th>
+                <th className="text-right py-2 pr-4" style={{ color: "var(--color-text-muted)" }}>条数</th>
+                <th className="text-right py-2" style={{ color: "var(--color-text-muted)" }}>状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(stats?.collection ?? []).map((row) => (
+                <tr key={row.key} style={{ borderBottom: "1px solid var(--color-border)" }}>
+                  <td className="py-2 pr-4" style={{ color: "var(--color-text-primary)" }}>{row.label}</td>
+                  <td className="py-2 pr-4 text-right" style={{ color: "var(--color-text-primary)" }}>{row.count}</td>
+                  <td
+                    className="py-2 text-right"
+                    style={{ color: row.ready ? "var(--color-success)" : "var(--color-warning)" }}
+                  >
+                    {row.ready ? "已采集" : "未采集"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
       {/* ── Row 6: System health ── */}
       {health && (
         <Card title="系统健康">
@@ -703,12 +802,13 @@ export default function AdminDashboard() {
                 style={{ color: "var(--color-text-primary)" }}
               >
                 {health.llm.provider}
+                {health.llm.configured === false ? " · 未配置" : health.llm.configured ? " · 已配置" : ""}
               </p>
               <p
                 className="text-xs mt-1"
                 style={{ color: "var(--color-text-muted)" }}
               >
-                Embedding: {health.llm.embedding_model}
+                模型: {health.llm.embedding_model}
               </p>
             </div>
             <div>

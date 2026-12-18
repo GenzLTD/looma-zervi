@@ -17,6 +17,7 @@ import { Link, useNavigate } from "react-router-dom";
 import {
   ApiError,
   createJobsApi,
+  createResumeApi,
   createCreditApi,
   createMatchReportsApi,
   isPaidTier,
@@ -79,6 +80,13 @@ export default function Jobs() {
   const { user, quota } = useSaasAuthStore();
   const [tab, setTab] = useState<TabId>(IS_OVERSEAS ? "upload" : "browse");
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobPage, setJobPage] = useState(1);
+  const [jobTotal, setJobTotal] = useState(0);
+  const [jobHasMore, setJobHasMore] = useState(false);
+  const [resumes, setResumes] = useState<Array<{ id: string; title: string }>>([]);
+  const [applyResumeId, setApplyResumeId] = useState(loadResumeMatchId() || "");
+  const [applyingId, setApplyingId] = useState<string | null>(null);
+  const [appliedIds, setAppliedIds] = useState<Record<string, boolean>>({});
   const [matches, setMatches] = useState<JobMatchItem[] | null>(null);
   const [resumeText, setResumeText] = useState("");
   const [resumePrefill, setResumePrefill] = useState(false);
@@ -115,23 +123,72 @@ export default function Jobs() {
 
   const api = useMemo(() => createSaasApiClient(), []);
   const jobsApi = useMemo(() => createJobsApi(api), [api]);
+  const resumeApi = useMemo(() => createResumeApi(api), [api]);
   const [windows, setWindows] = useState<Array<{ kind: string; event_id: string | null; name: string }>>([]);
   const [seekingWindow, setSeekingWindow] = useState<string | null>(null);
   const creditApi = createCreditApi(api);
   const matchReportsApi = useMemo(() => createMatchReportsApi(api), [api]);
   const { ensureConsent, consentPrompt } = useConsent(() => api);
 
-  // Load job list
-  const loadJobs = useCallback(() => {
+  // Load job list. The pool is larger than one page, so the browse tab pages through it.
+  const loadJobs = useCallback((page = 1) => {
     jobsApi
-      .list()
-      .then((res) => setJobs(res.jobs))
+      .list({ page, page_size: 50 })
+      .then((res) => {
+        setJobs(res.jobs);
+        setJobTotal(res.total);
+        setJobPage(res.page || page);
+        setJobHasMore(Boolean(res.has_more));
+      })
       .catch(() => setMsg(t("jobs.loadFailed")));
   }, [jobsApi, t]);
 
   useEffect(() => {
-    loadJobs();
+    loadJobs(1);
   }, [loadJobs]);
+
+  useEffect(() => {
+    resumeApi.list()
+      .then((res) => {
+        const rows = (res.resumes || []).map((item) => ({ id: item.id, title: item.title }));
+        setResumes(rows);
+        setApplyResumeId((current) => current || rows[0]?.id || "");
+      })
+      .catch(() => setResumes([]));
+  }, [resumeApi]);
+
+  const applyToJob = async (jobId: string) => {
+    if (!jobId || applyingId) return;
+    if (!applyResumeId) {
+      setMsgOk(false);
+      setMsg(t("jobs.applyNeedResume"));
+      return;
+    }
+    const allowed = await ensureConsent("application_submit");
+    if (!allowed) {
+      setMsgOk(false);
+      setMsg(t("jobs.applyConsentRequired"));
+      return;
+    }
+    setApplyingId(jobId);
+    setMsg(null);
+    try {
+      const result = await api.post<{ already_exists?: boolean }>("/v1/application", {
+        resume_id: applyResumeId,
+        job_id: jobId,
+        source: "saas",
+      });
+      setAppliedIds((prev) => ({ ...prev, [jobId]: true }));
+      setMsgOk(true);
+      setMsg(result.already_exists ? t("jobs.applied") : t("jobs.applied"));
+    } catch (err) {
+      setMsgOk(false);
+      if (err instanceof ApiError && err.body?.message) setMsg(String(err.body.message));
+      else setMsg(t("jobs.applyFailed"));
+    } finally {
+      setApplyingId(null);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -604,6 +661,20 @@ export default function Jobs() {
                   backgroundColor: "var(--color-bg-surface)",
                 }}
               />
+              <label className="text-xs flex items-center gap-2" style={{ color: "var(--color-text-secondary)" }}>
+                {t("jobs.applyResume")}
+                <select
+                  value={applyResumeId}
+                  onChange={(e) => setApplyResumeId(e.target.value)}
+                  className="text-sm rounded border px-2 py-1"
+                  style={{ borderColor: "#e0e0e0", backgroundColor: "var(--color-bg-surface)" }}
+                >
+                  <option value="">{t("jobs.applyResumeNone")}</option>
+                  {resumes.map((item) => (
+                    <option key={item.id} value={item.id}>{item.title}</option>
+                  ))}
+                </select>
+              </label>
               <div className="flex items-center justify-between">
                 <button
                   onClick={() => handleMatch()}
@@ -876,6 +947,22 @@ export default function Jobs() {
                       </p>
 
                       {/* Credit check (mainland only) */}
+                      <button
+                        type="button"
+                        onClick={() => void applyToJob(m.job_id)}
+                        disabled={!m.job_id || applyingId === m.job_id || Boolean(appliedIds[m.job_id])}
+                        className="mt-2 px-2 py-1 text-xs rounded border-none cursor-pointer disabled:opacity-50"
+                        style={{
+                          backgroundColor: appliedIds[m.job_id] ? "var(--color-success)" : "var(--color-primary)",
+                          color: "#fff",
+                        }}
+                      >
+                        {appliedIds[m.job_id]
+                          ? t("jobs.applied")
+                          : applyingId === m.job_id
+                            ? t("jobs.applying")
+                            : t("jobs.apply")}
+                      </button>
                       {!IS_OVERSEAS && m.company && (
                         <button
                           onClick={() => handleCheckCredit(m.company!)}
@@ -1094,7 +1181,7 @@ export default function Jobs() {
                 className="text-sm font-medium mb-3"
                 style={{ color: "var(--color-text-muted)" }}
               >
-                {t("jobs.currentRoles", { count: jobs.length })}
+                {t("jobs.currentRoles", { count: jobTotal })}
               </h3>
               {jobs.length === 0 ? (
                 <div
@@ -1178,10 +1265,54 @@ export default function Jobs() {
                       >
                         {t("jobs.matchRole")}
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => void applyToJob(job.id)}
+                        disabled={applyingId === job.id || Boolean(appliedIds[job.id])}
+                        className="px-3 py-1 text-xs rounded border cursor-pointer disabled:opacity-40 shrink-0"
+                        style={{
+                          borderColor: "var(--color-primary)",
+                          color: appliedIds[job.id] ? "#fff" : "var(--color-primary)",
+                          backgroundColor: appliedIds[job.id] ? "var(--color-success)" : "transparent",
+                        }}
+                      >
+                        {appliedIds[job.id]
+                          ? t("jobs.applied")
+                          : applyingId === job.id
+                            ? t("jobs.applying")
+                            : t("jobs.apply")}
+                      </button>
                     </div>
                   </div>
                 </div>
               )))}
+              {jobTotal > 0 && (
+                <div className="flex items-center justify-between pt-2">
+                  <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+                    {t("jobs.pageStatus", { page: jobPage, total: jobTotal })}
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={jobPage <= 1}
+                      onClick={() => loadJobs(jobPage - 1)}
+                      className="px-3 py-1 text-xs rounded border cursor-pointer disabled:opacity-40"
+                      style={{ borderColor: "#e0e0e0", color: "var(--color-text-secondary)" }}
+                    >
+                      {t("jobs.prevPage")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!jobHasMore}
+                      onClick={() => loadJobs(jobPage + 1)}
+                      className="px-3 py-1 text-xs rounded border cursor-pointer disabled:opacity-40"
+                      style={{ borderColor: "#e0e0e0", color: "var(--color-text-secondary)" }}
+                    >
+                      {t("jobs.nextPage")}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </>

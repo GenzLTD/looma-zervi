@@ -86,7 +86,10 @@ export default function NavigatorMemory() {
     }
   };
 
-  const recent = state?.memory?.recent || [];
+  const recent = (state?.memory?.recent || []).filter((item, index, rows) => {
+    const key = `${item.domain || ""}::${item.choice || ""}`;
+    return rows.findIndex((row) => `${row.domain || ""}::${row.choice || ""}` === key) === index;
+  });
 
   return (
     <div className="max-w-3xl mx-auto">

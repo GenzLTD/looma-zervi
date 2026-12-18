@@ -295,9 +295,33 @@ def admin_health():
     config = current_app.config
     env = config.get("FLASK_ENV", config.get("ENV", "unknown"))
 
-    # LLM provider from config/env
-    llm_provider = os.environ.get("LLM_PROVIDER", config.get("LLM_PROVIDER", "unknown"))
-    embedding_model = os.environ.get("EMBEDDING_MODEL", config.get("EMBEDDING_MODEL", "unknown"))
+    # 与公开 /health 同一套判断：看提供方顺序和密钥是否配置，不回传密钥。
+    from src.config import resolve_llm_provider_order
+
+    llm_order_raw = config.get("LLM_PROVIDER_ORDER") or resolve_llm_provider_order()
+    llm_order = [
+        p.strip().lower()
+        for p in str(llm_order_raw).split(",")
+        if p.strip()
+    ] or ["deepseek"]
+    llm_provider = llm_order[0]
+    has_deepseek = bool((config.get("DEEPSEEK_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or "").strip())
+    has_openai = bool((config.get("OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip())
+    llm_configured = (
+        (llm_provider == "deepseek" and has_deepseek)
+        or (llm_provider == "openai" and has_openai)
+        or llm_provider == "ollama"
+        or has_deepseek
+        or has_openai
+    )
+    if llm_provider == "deepseek":
+        embedding_model = config.get("DEEPSEEK_MODEL") or os.getenv("DEEPSEEK_MODEL") or "deepseek-chat"
+    elif llm_provider == "openai":
+        embedding_model = config.get("OPENAI_MODEL") or os.getenv("OPENAI_MODEL") or "gpt-3.5-turbo"
+    elif llm_provider == "ollama":
+        embedding_model = config.get("OLLAMA_MODEL") or os.getenv("OLLAMA_MODEL") or "ollama"
+    else:
+        embedding_model = llm_provider
 
     # Process uptime
     try:
@@ -321,6 +345,8 @@ def admin_health():
         },
         "llm": {
             "provider": llm_provider,
+            "configured": llm_configured,
+            "provider_order": llm_order,
             "embedding_model": embedding_model,
         },
         "process": {

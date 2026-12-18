@@ -410,8 +410,15 @@ export function createResumeApi(client: ApiClient) {
 // ============================================================
 export function createJobsApi(client: ApiClient) {
   return {
-    /** List available jobs (persisted + mock fallback) */
-    list: () => client.get<{ jobs: Job[]; total: number }>(API_ROUTES.JOBS_LIST),
+    /** List available jobs (persisted + mock fallback). 不传页码时仍是第一页。 */
+    list: (params?: { page?: number; page_size?: number }) =>
+      client.get<{
+        jobs: Job[];
+        total: number;
+        page?: number;
+        page_size?: number;
+        has_more?: boolean;
+      }>(API_ROUTES.JOBS_LIST, params),
 
     /** List jobs via root alias (HarmonyOS) */
     listAll: () => client.get<{ jobs: Job[]; total: number }>(API_ROUTES.JOBS_ROOT),

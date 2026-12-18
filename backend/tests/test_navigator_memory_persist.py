@@ -40,4 +40,7 @@ def test_choice_is_reloaded_in_a_new_memory_object():
     assert stats["deep_count"] >= 1
     assert stats["recent"][0]["domain"] == "职业域"
     assert "实施经验" in stats["recent"][0]["choice"]
+    same = [row for row in stats["recent"] if "实施经验" in row["choice"]]
+    assert len(same) == 1
+    assert same[0]["level"] == "deep"
     reset_memory()

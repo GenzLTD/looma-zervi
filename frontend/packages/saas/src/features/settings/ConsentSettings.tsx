@@ -20,11 +20,13 @@ const OTHER_SCOPES: ConsentScope[] = [
   "profile_share",
   "mbti_analyze",
   "navigator_memory",
+  "application_submit",
 ];
 
 const SCOPE_PAGES: Partial<Record<ConsentScope, string>> = {
   mbti_analyze: "/mbti",
   navigator_memory: "/navigator",
+  application_submit: "/applications",
 };
 
 const TIER_HINT: Record<PrimaryConsentScope, string> = {

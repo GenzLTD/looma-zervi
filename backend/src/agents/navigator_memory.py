@@ -403,23 +403,31 @@ class NavigatorMemory:
         store = self._get_store(user_id)
         remembered = sorted(
             [*store.deep, *store.surface],
-            key=lambda m: m.created_at,
+            key=lambda m: (m.created_at, 1 if m.level == MemoryLevel.DEEP else 0),
             reverse=True,
         )
+        recent = []
+        seen = set()
+        for item in remembered:
+            choice = item.choice or item.content
+            key = (item.domain or "", choice)
+            if key in seen:
+                continue
+            seen.add(key)
+            recent.append({
+                "domain": item.domain or "",
+                "choice": choice,
+                "level": item.level.value,
+            })
+            if len(recent) >= 12:
+                break
         return {
             "surface_count": len(store.surface),
             "deep_count": len(store.deep),
             "fragment_count": len(store.fragments),
             "taboo_topics": store.taboo_triggers,
             "total_sessions": store.total_sessions,
-            "recent": [
-                {
-                    "domain": m.domain or "",
-                    "choice": m.choice or m.content,
-                    "level": m.level.value,
-                }
-                for m in remembered[:12]
-            ],
+            "recent": recent,
         }
 
 

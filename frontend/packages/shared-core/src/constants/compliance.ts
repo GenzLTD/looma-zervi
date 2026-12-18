@@ -14,6 +14,7 @@ export const CONSENT_SCOPE_LABELS: Record<ConsentScope, string> = {
   ask_rag: "AI 知识库问答",
   mbti_analyze: "MBTI 性格测评",
   navigator_memory: "对话记忆持久化",
+  application_submit: "投递简历",
 };
 
 export const CONSENT_SCOPE_DESCRIPTIONS: Record<ConsentScope, string> = {
@@ -37,6 +38,7 @@ export const CONSENT_SCOPE_DESCRIPTIONS: Record<ConsentScope, string> = {
   ask_rag: "允许将您的问题发送至 AI 知识库助手，可能结合检索片段生成回答。",
   mbti_analyze: "允许分析您输入的文字以推断性格倾向（娱乐/参考用途）。",
   navigator_memory: "允许 Navigator 在会话间记住您的域选择与关键决策，以延续叙事体验。",
+  application_submit: "允许把您选定的简历投递给指定职位。求职核心授权不能代替这一次同意。",
 };
 
 /** Product-facing three tiers */

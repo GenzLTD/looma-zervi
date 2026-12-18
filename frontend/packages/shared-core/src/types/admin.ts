@@ -16,12 +16,35 @@ export interface AdminStatsResponse {
   };
   activity: {
     total_queries: number;
+    total_quiz_complete?: number;
     total_resumes: number;
     total_jobs: number;
     total_matches: number;
+    total_match_items?: number;
     total_poems: number;
+    total_applications?: number;
+    submitted_applications?: number;
+    open_fairs?: number;
+    closed_fairs?: number;
+    fair_companies?: number;
+    companies?: number;
+    seeking_active?: number;
+    narrative_sessions?: number;
+    navigator_memories?: number;
+    queries_7d?: { count: number; avg_ms: number; rated: number };
+    llm_7d?: {
+      calls: number;
+      errors: number;
+      tokens_in: number;
+      tokens_out: number;
+      avg_latency_ms: number;
+    };
+    llm_by_provider?: Array<{ provider: string; calls: number; errors: number }>;
+    consents_granted?: Array<{ scope: string; granted: number }>;
+    events_30d?: Array<{ name: string; count: number }>;
     dau_trend: AdminDauPoint[];
   };
+  collection?: Array<{ key: string; label: string; count: number; ready: boolean }>;
   system: {
     db_size_bytes: number;
     db_size_mb: number;
@@ -86,6 +109,8 @@ export interface AdminHealthResponse {
   };
   llm: {
     provider: string;
+    configured?: boolean;
+    provider_order?: string[];
     embedding_model: string;
   };
   process: {

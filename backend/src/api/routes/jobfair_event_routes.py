@@ -2,7 +2,11 @@
 招聘会按场次授权。角色写在 jobfair_event_members，不写 users.role。
 
 Endpoints (url_prefix=/v1/jobfair):
+  GET  /events                         管理员看全部；其他人只看自己参加的场次
   POST /events                         开办一场；调用者成为 organizer
+  GET  /events/<event_id>              本场成员或管理员读取场次和已登记企业
+  POST /events/<event_id>/close        主办方或管理员关闭本场
+  POST /events/<event_id>/open         主办方或管理员重新开放本场
   POST /events/<event_id>/members      organizer 授予 exhibitor / jobseeker / organizer
   POST /events/<event_id>/sessions/<session_id>
                                        把已有预约场次挂到这场
@@ -80,6 +84,74 @@ def _member_role(conn, event_id: str, user_id: str) -> str | None:
     return row["role"] if row else None
 
 
+def _is_admin() -> bool:
+    return g.get("user_role") == "admin"
+
+
+def _can_manage(conn, event_id: str) -> bool:
+    if _is_admin():
+        return True
+    return _member_role(conn, event_id, str(g.user_id)) == "organizer"
+
+
+def _event_payload(row, role: str | None, company_count: int) -> dict:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "status": row["status"],
+        "starts_at": row["starts_at"],
+        "ends_at": row["ends_at"],
+        "role": role,
+        "company_count": company_count,
+    }
+
+
+@jobfair_event_bp.route("/events", methods=["GET"])
+@require_auth
+def list_events():
+    """管理员列出全部场次。其他人只看到自己有角色的场次。不含报名证件号。"""
+    user_id = str(g.user_id)
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            from src.api.seeking import _ensure_event_window
+
+            _ensure_event_window(conn)
+            if _is_admin():
+                rows = conn.execute(
+                    """SELECT e.id, e.name, e.status, e.starts_at, e.ends_at,
+                              m.role AS role,
+                              (SELECT COUNT(*) FROM jobfair_event_companies c
+                               WHERE c.event_id = e.id) AS company_count
+                       FROM jobfair_events e
+                       LEFT JOIN jobfair_event_members m
+                         ON m.event_id = e.id AND m.user_id = ?
+                       ORDER BY e.created_at DESC""",
+                    (user_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT e.id, e.name, e.status, e.starts_at, e.ends_at,
+                              m.role AS role,
+                              (SELECT COUNT(*) FROM jobfair_event_companies c
+                               WHERE c.event_id = e.id) AS company_count
+                       FROM jobfair_events e
+                       JOIN jobfair_event_members m ON m.event_id = e.id
+                       WHERE m.user_id = ?
+                       ORDER BY e.created_at DESC""",
+                    (user_id,),
+                ).fetchall()
+    except Exception as e:
+        logger.error("jobfair list events failed: %s", e)
+        return jsonify(error="db_error", message="招聘会列表读取失败"), 500
+
+    events = [
+        _event_payload(row, row["role"], int(row["company_count"] or 0))
+        for row in rows
+    ]
+    return jsonify(events=events, total=len(events))
+
+
 @jobfair_event_bp.route("/events", methods=["POST"])
 @require_auth
 def create_event():
@@ -125,6 +197,79 @@ def create_event():
         "starts_at": starts_at,
         "ends_at": ends_at,
     }), 201
+
+
+def _load_managed_event(event_id: str):
+    db = _db()
+    with db.get_conn() as conn:
+        from src.api.seeking import _ensure_event_window
+
+        _ensure_event_window(conn)
+        row = conn.execute(
+            """SELECT id, name, status, starts_at, ends_at
+               FROM jobfair_events WHERE id = ?""",
+            (event_id,),
+        ).fetchone()
+        if not row:
+            return None, None, None
+        role = _member_role(conn, event_id, str(g.user_id))
+        companies = _load_event_companies(conn, event_id)
+        return dict(row), role, companies
+
+
+@jobfair_event_bp.route("/events/<event_id>", methods=["GET"])
+@require_auth
+def get_event(event_id: str):
+    """本场成员或管理员读取场次。只返回企业名单，不返回报名证件号。"""
+    try:
+        event, role, companies = _load_managed_event(event_id)
+    except Exception as e:
+        logger.error("jobfair get event failed: %s", e)
+        return jsonify(error="db_error", message="招聘会读取失败"), 500
+    if not event:
+        return jsonify(error="not_found", message="招聘会不存在"), 404
+    if not role and not _is_admin():
+        return jsonify(error="forbidden", message="你不是本场成员"), 403
+    payload = _event_payload(event, role, len(companies or []))
+    payload["companies"] = [
+        {"id": item["id"], "name": item["name"]}
+        for item in (companies or [])
+    ]
+    return jsonify(event=payload)
+
+
+def _set_event_status(event_id: str, status: str):
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            row = conn.execute(
+                "SELECT id FROM jobfair_events WHERE id = ?", (event_id,)
+            ).fetchone()
+            if not row:
+                return jsonify(error="not_found", message="招聘会不存在"), 404
+            if not _can_manage(conn, event_id):
+                return jsonify(error="forbidden", message="只有本场主办方可以改这场的开放状态"), 403
+            conn.execute(
+                "UPDATE jobfair_events SET status = ? WHERE id = ?",
+                (status, event_id),
+            )
+    except Exception as e:
+        logger.error("jobfair status change failed: %s", e)
+        return jsonify(error="db_error", message="招聘会状态更新失败"), 500
+    return jsonify(event_id=event_id, status=status)
+
+
+@jobfair_event_bp.route("/events/<event_id>/close", methods=["POST"])
+@require_auth
+def close_event(event_id: str):
+    """关闭后，求职窗口不再列出本场，匹配也会拒绝。"""
+    return _set_event_status(event_id, "closed")
+
+
+@jobfair_event_bp.route("/events/<event_id>/open", methods=["POST"])
+@require_auth
+def open_event(event_id: str):
+    return _set_event_status(event_id, "open")
 
 
 @jobfair_event_bp.route("/events/<event_id>/members", methods=["POST"])
