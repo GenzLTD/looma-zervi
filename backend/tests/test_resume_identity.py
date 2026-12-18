@@ -39,6 +39,8 @@ def _grant(client, headers: dict) -> None:
         json={"scope": "jobseeker_core"},
     )
     assert grant.status_code == 200, grant.get_json()
+    started = client.post("/v1/jobs/seeking/start", headers=headers)
+    assert started.status_code == 200, started.get_json()
 
 
 def _ingest(client, headers: dict, markdown: str = MARKDOWN, extracted: dict | None = None):
@@ -285,6 +287,12 @@ def test_application_accepts_resume_external_id(client, app):
     ing_body = ing.get_json()
     ext, rid = ing_body["external_id"], ing_body["resume_id"]
 
+    apply_grant = client.post(
+        "/v1/compliance/consent/grant",
+        headers=headers,
+        json={"scope": "application_submit"},
+    )
+    assert apply_grant.status_code == 200, apply_grant.get_json()
     resp = client.post(
         "/v1/application",
         headers=headers,

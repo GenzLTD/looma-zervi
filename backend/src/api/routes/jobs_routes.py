@@ -30,6 +30,7 @@ from flask import Blueprint, request, jsonify, current_app, g
 
 from src.config import is_overseas_region
 from src.thomas_core.auth.decorators import require_auth, optional_auth
+from src.api import seeking
 from src.thomas_core.compliance.consent import require_consent
 from src.thomas_core.quota import consume_with_boost, RESOURCE_JOB_MATCH, build_upgrade_hint
 
@@ -891,13 +892,18 @@ def job_match():
     report_id/funnel，报告可经 GET /v1/match-reports/<report_id> 回读。
     """
     data = request.get_json() or {}
+    user_id = g.get("user_id", "guest-anon")
+    tier = g.get("user_tier", "guest")
+    # 静默期即使同意还在，也不读简历、不拿请求里的正文做匹配。
+    if not seeking.is_active(_db_local(), user_id):
+        return jsonify(
+            error="seeking_inactive",
+            message="求职会话未开启。打开匹配后才会处理简历，静默期不会读取简历。",
+        ), 403
     resume_text = data.get("resume_text", "").strip()
     resume_id_in = (data.get("resume_id") or "").strip()
     # resume_identity.v1: resume_external_id 可替代 resume_id（优先级 resume_text > resume_id > resume_external_id）
     resume_external_id_in = (data.get("resume_external_id") or "").strip()
-
-    user_id = g.get("user_id", "guest-anon")
-    tier = g.get("user_tier", "guest")
 
     # fair mode（招聘会撮合推荐，contracts/jobs/fair_match.v1.json）：
     # 无 job_id 且无 job_description 即撮合模式——游客已在 _fair_mode_gate 拦 401。
@@ -1278,32 +1284,63 @@ def seed_demo_jobs():
     )
 
 
-# 注意：/recommend 必须注册在 /<job_id> 之前，否则 "recommend" 会
-# 被 Flask 当作 job_id 捕获，导致 404。
+# 注意：/recommend 与 /seeking/* 必须注册在 /<job_id> 之前，否则会被当成 job_id。
+@jobs_bp.route("/seeking/start", methods=["POST"])
+@require_auth
+@require_consent("jobseeker_core")
+def seeking_start():
+    """打开匹配：求职会话开始。之后才允许读简历做匹配、才允许推荐。"""
+    seeking.start(_db_local(), g.user_id)
+    return jsonify(session="active", active=True)
+
+
+@jobs_bp.route("/seeking/stop", methods=["POST"])
+@require_auth
+def seeking_stop():
+    """离开匹配：求职会话结束。同意记录可以还在，静默期不再读简历。"""
+    seeking.stop(_db_local(), g.user_id)
+    return jsonify(session="ended", active=False)
+
+
+@jobs_bp.route("/seeking/status", methods=["GET"])
+@require_auth
+def seeking_status():
+    active = seeking.is_active(_db_local(), g.user_id)
+    return jsonify(session="active" if active else "ended", active=active)
+
+
 @jobs_bp.route("/recommend", methods=["GET"])
 @require_auth
+@require_consent("jobseeker_core")
 def recommend_jobs():
-    """AI-recommended jobs for the current user.
-
-    Currently returns top-scored mock jobs; future: personalization via user profile.
-    """
-    # Build a simple sorted list with simulated match_score
-    persisted = _get_persisted_jobs()
-    source = persisted if persisted else _fallback_jobs()
-
-    # Simulate match scores based on job index (MVP)
-    import random
-    random.seed(g.user_id)
-    scored = []
-    for j in source:
-        j_copy = dict(j)
-        j_copy["match_score"] = random.randint(60, 99)
-        scored.append(j_copy)
-
-    scored.sort(key=lambda x: x.get("match_score", 0), reverse=True)
-    top = scored[:10]
-
-    return jsonify(jobs=top, total=len(top))
+    """会话内推荐：只用动作记录和 JD 需求。不读简历，不写投递，不发面试。"""
+    user_id = g.user_id
+    db = _db_local()
+    if not seeking.is_active(db, user_id):
+        return jsonify(
+            error="seeking_inactive",
+            message="求职会话未开启。推荐只在打开匹配之后给出。",
+        ), 403
+    try:
+        limit = int(request.args.get("limit") or 10)
+    except ValueError:
+        limit = 10
+    limit = max(1, min(limit, 100))
+    signal = seeking.collect_signals(db, user_id)
+    ranked = seeking.rank_jobs(_get_persisted_jobs(), signal, limit)
+    if not signal.strip():
+        message = "还没有可用的动作记录或 JD 需求，不会改用简历全文。"
+    elif not ranked:
+        message = "没有与已有动作或 JD 需求重合的岗位。"
+    else:
+        message = ""
+    return jsonify(
+        jobs=ranked,
+        total=len(ranked),
+        limit=limit,
+        session="active",
+        message=message,
+    )
 
 
 @jobs_bp.route("/<job_id>", methods=["GET"])

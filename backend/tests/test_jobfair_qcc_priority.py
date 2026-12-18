@@ -48,6 +48,8 @@ def _grant_core(client, headers: dict) -> None:
         json={"scope": "jobseeker_core"},
     )
     assert resp.status_code == 200, resp.get_json()
+    started = client.post("/v1/jobs/seeking/start", headers=headers)
+    assert started.status_code == 200, started.get_json()
 
 
 def _seed_companies(client) -> None:

@@ -373,6 +373,12 @@ def test_application_contract_compact(client):
     hr_id, hr_headers, _ = _register(client, "hr-jf@test.com", name="HR")
     seeker_id, seeker_headers, _ = _register(client, "seeker-jf@test.com", name="Seeker")
     _grant(client, seeker_headers)
+    apply_grant = client.post(
+        "/v1/compliance/consent/grant",
+        headers=seeker_headers,
+        json={"scope": "application_submit"},
+    )
+    assert apply_grant.status_code == 200, apply_grant.get_json()
 
     seed = client.post("/v1/jobs/seed-demo", headers=hr_headers, json={
         "jobs": [{

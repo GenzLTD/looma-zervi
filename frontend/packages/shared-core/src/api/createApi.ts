@@ -435,9 +435,18 @@ export function createJobsApi(client: ApiClient) {
     parse: (text: string) =>
       client.post<{ parsed: ParsedJob }>(API_ROUTES.JOBS_PARSE, { text }),
 
+    /** 打开匹配页时开始求职会话。离开时调用 stopSeeking。 */
+    startSeeking: () =>
+      client.post<{ session: string; active: boolean }>(API_ROUTES.JOBS_SEEKING_START, {}),
+
+    stopSeeking: () =>
+      client.post<{ session: string; active: boolean }>(API_ROUTES.JOBS_SEEKING_STOP, {}),
+
     /** Match resume to job listings (with optional job_id filter) */
-    match: (payload: JobMatchRequest & { job_id?: string; job_description?: string }) =>
-      client.post<JobMatchResponse>(API_ROUTES.JOBS_MATCH, payload),
+    match: async (payload: JobMatchRequest & { job_id?: string; job_description?: string }) => {
+      await client.post(API_ROUTES.JOBS_SEEKING_START, {});
+      return client.post<JobMatchResponse>(API_ROUTES.JOBS_MATCH, payload);
+    },
   };
 }
 

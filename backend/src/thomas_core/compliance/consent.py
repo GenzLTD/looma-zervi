@@ -48,7 +48,7 @@ CONSENT_PACKAGES: dict[str, frozenset[str]] = {
         "resume_parse",
         "job_match",
         "report_generate",
-        "application_submit",
+        # application_submit 不在包内：投递要单独同意，求职核心授权不能代替投递。
     }),
     "credit_query": frozenset({
         "credit_analyze",
@@ -86,6 +86,12 @@ def _now_iso():
     return datetime.now().isoformat()
 
 
+def application_purpose_counts(purpose: str | None) -> bool:
+    """投递同意只认显式授权。包展开时写下的旧行 purpose 不是 explicit。"""
+    text = (purpose or "").strip()
+    return text == "explicit" or text.startswith("explicit:")
+
+
 class ConsentManager:
     def __init__(self, db=None):
         self._db = db
@@ -106,6 +112,8 @@ class ConsentManager:
     def grant(self, user_id, scope, ip="", user_agent="", purpose=""):
         if scope not in ALL_SCOPES:
             raise ValueError(f"Unknown consent scope: {scope}")
+        if scope == "application_submit" and not application_purpose_counts(purpose):
+            purpose = "explicit"
         # Grant package + all children in one batch
         targets = [scope]
         if scope in CONSENT_PACKAGES:
@@ -135,6 +143,12 @@ class ConsentManager:
                 (user_id, scope),
             ).fetchone()
             if ex:
+                if scope == "application_submit" and application_purpose_counts(purpose):
+                    conn.execute(
+                        "UPDATE consents SET purpose=?, updated_at=? "
+                        "WHERE id=? AND (purpose IS NULL OR purpose NOT LIKE 'explicit%')",
+                        (purpose, now, ex["id"]),
+                    )
                 return {"consent_id": ex["id"], "already_granted": True}
             conn.execute(
                 """INSERT INTO consents
@@ -196,6 +210,8 @@ class ConsentManager:
         """
         if scope not in ALL_SCOPES:
             return False
+        if scope == "application_submit":
+            return self._explicit_application(user_id)
         db = self.db
         if db is None:
             return False
@@ -211,6 +227,22 @@ class ConsentManager:
                 children = CONSENT_PACKAGES[scope]
                 if children and all(self._has_granted(conn, user_id, c) for c in children):
                     return True
+        return False
+
+    def _explicit_application(self, user_id) -> bool:
+        db = self.db
+        if db is None:
+            return False
+        with db.get_conn() as conn:
+            rows = conn.execute(
+                "SELECT purpose FROM consents "
+                "WHERE user_id=? AND scope='application_submit' AND status='granted'",
+                (user_id,),
+            ).fetchall()
+        for row in rows:
+            purpose = row["purpose"] if hasattr(row, "keys") else row[0]
+            if application_purpose_counts(purpose):
+                return True
         return False
 
     def get_user_consents(self, user_id):

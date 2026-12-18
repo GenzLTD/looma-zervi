@@ -37,6 +37,8 @@ def _grant(client, headers: dict) -> None:
         json={"scope": "jobseeker_core"},
     )
     assert grant.status_code == 200, grant.get_json()
+    started = client.post("/v1/jobs/seeking/start", headers=headers)
+    assert started.status_code == 200, started.get_json()
 
 
 def _insert_job(app, *, job_id: str, title: str, company: str, location: str,

@@ -24,6 +24,12 @@ def _grant_jobseeker(client, headers: dict) -> None:
         json={"scope": "jobseeker_core"},
     )
     assert grant.status_code == 200, grant.get_json()
+    apply_grant = client.post(
+        "/v1/compliance/consent/grant",
+        headers=headers,
+        json={"scope": "application_submit"},
+    )
+    assert apply_grant.status_code == 200, apply_grant.get_json()
 
 
 def _ingest_resume(client, headers: dict, markdown: str = "Python 工程师 5年") -> str:

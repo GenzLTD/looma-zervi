@@ -60,6 +60,13 @@ class TestConsentManager:
         assert len(ALL_SCOPES) == 13
         assert {"jobseeker_core", "credit_query", "report_share", "application_submit"} <= ALL_SCOPES
 
+    def test_apply_is_not_inside_jobseeker_core(self):
+        from src.thomas_core.compliance.consent import CONSENT_PACKAGES, application_purpose_counts
+
+        assert "application_submit" not in CONSENT_PACKAGES["jobseeker_core"]
+        assert application_purpose_counts("explicit")
+        assert not application_purpose_counts("application_submit")
+
 
 class TestRedaction:
     def test_redact_mobile(self):

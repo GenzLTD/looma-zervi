@@ -143,6 +143,15 @@ export default function Jobs() {
     loadJobs();
   }, [loadJobs]);
 
+  // 打开匹配页才开始求职会话；离开就停。静默期服务端不再读简历。
+  useEffect(() => {
+    const seeking = createJobsApi(api);
+    void seeking.startSeeking().catch(() => {});
+    return () => {
+      void seeking.stopSeeking().catch(() => {});
+    };
+  }, [api]);
+
   // Prefill resume text brought from /resume (stage-1 → stage-3 bridge)
   useEffect(() => {
     const saved = loadResumeMatchText();
