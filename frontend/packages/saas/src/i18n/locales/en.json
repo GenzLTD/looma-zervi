@@ -23,6 +23,8 @@
     "register": "Sign up",
     "hasAccount": "Already have an account?",
     "validating": "Verifying session...",
+    "adminOnly": "This site is for administrators only",
+    "adminOnlyHint": "Sign in with an administrator account. Registration and ordinary visitors are not accepted here.",
     "logout": "Sign out",
     "logoutShort": "Sign out"
   },

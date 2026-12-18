@@ -23,6 +23,8 @@
     "register": "注册",
     "hasAccount": "已有账号？",
     "validating": "验证登录状态...",
+    "adminOnly": "这个站点只对管理员开放",
+    "adminOnlyHint": "请使用管理员账号登录。这里不开放注册，也不接待普通访客。",
     "logout": "退出登录",
     "logoutShort": "退出"
   },

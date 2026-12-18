@@ -11,6 +11,8 @@ import { LanguageSwitcher } from "../../components/LanguageSwitcher";
 import SaasButton from "../../brand/ui/SaasButton";
 import SaasInput from "../../brand/ui/SaasInput";
 import { pricingReturnPath } from "../pricing/planetxTrialQuery";
+import { isAdminConsoleHost } from "../../config/adminConsole";
+import { ApiError } from "@looma/shared-core";
 
 export default function Login() {
   const { t } = useTranslation();
@@ -38,9 +40,11 @@ export default function Login() {
     setErrorMsg("");
     try {
       await login(email, password);
-      navigate(afterAuth, { replace: true });
+      navigate(isAdminConsoleHost() ? "/admin" : afterAuth, { replace: true });
     } catch (err) {
-      const msg = (err as { detail?: string })?.detail ?? t("auth.loginFailed");
+      const msg = err instanceof ApiError
+        ? String(err.body?.message || err.message)
+        : (err as { detail?: string })?.detail ?? t("auth.loginFailed");
       setErrorMsg(msg);
     } finally {
       setLoading(false);
@@ -65,7 +69,7 @@ export default function Login() {
             {brand.name}
           </h1>
           <p className="text-sm mt-1" style={{ color: "var(--color-text-muted)" }}>
-            {brand.slogan}
+            {isAdminConsoleHost() ? t("auth.adminOnlyHint") : brand.slogan}
           </p>
         </div>
 
@@ -115,6 +119,7 @@ export default function Login() {
           </SaasButton>
         </div>
 
+        {!isAdminConsoleHost() && (
         <div className="text-center mt-6">
           <p className="text-sm" style={{ color: "var(--color-text-muted)" }}>
             {t("auth.noAccount")}{" "}
@@ -127,6 +132,7 @@ export default function Login() {
             </Link>
           </p>
         </div>
+        )}
       </div>
     </div>
   );

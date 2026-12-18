@@ -13,12 +13,14 @@
  *   /login      - Login
  *   /register   - Registration
  */
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, Outlet } from "react-router-dom";
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import "./i18n";
 import { SaasAuthGuard } from "./features/auth/SaasAuthGuard";
 import { SaasAdminGuard } from "./features/auth/SaasAdminGuard";
+import { AdminConsoleGuard } from "./features/auth/AdminConsoleGuard";
+import { isAdminConsoleHost } from "./config/adminConsole";
 import { useSaasAuthStore } from "./features/auth/authStore";
 import { AppLayout } from "./brand/components/AppLayout";
 import ErrorBoundary from "./brand/components/ErrorBoundary";
@@ -72,7 +74,7 @@ export default function App() {
 
   // 大陆：PlanetX 共享 token 自动登录（C→B）；海外 MVP 跳过
   useEffect(() => {
-    if (!IS_OVERSEAS) tryAutoLogin();
+    if (!IS_OVERSEAS && !isAdminConsoleHost()) tryAutoLogin();
   }, [tryAutoLogin]);
 
   return (
@@ -81,9 +83,13 @@ export default function App() {
         <Routes>
           {/* Public routes */}
           <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
+          <Route
+            path="/register"
+            element={isAdminConsoleHost() ? <Navigate to="/login" replace /> : <Register />}
+          />
 
-          {/* Public pages — 自由浏览，无需登录 */}
+          <Route element={isAdminConsoleHost() ? <AdminConsoleGuard /> : <Outlet />}>
+          {/* Public pages — 自由浏览，无需登录。管理台域名上，这些页也要先过管理员门禁。 */}
           <Route element={<AppLayout />}>
             <Route path="/" element={<FeatureGuard><Dashboard /></FeatureGuard>} />
             <Route path="/pricing" element={<FeatureGuard><Pricing /></FeatureGuard>} />
@@ -113,8 +119,9 @@ export default function App() {
               </Route>
             </Route>
           </Route>
+          </Route>
 
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<Navigate to={isAdminConsoleHost() ? "/login" : "/"} replace />} />
         </Routes>
       </BrowserRouter>
     </ErrorBoundary>

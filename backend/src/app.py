@@ -572,6 +572,12 @@ def create_app(env="development"):
             app._db = db
             app._db_initialized = True
 
+    @app.before_request
+    def admin_console_gate():
+        from src.api.admin_console import enforce_admin_console
+
+        return enforce_admin_console()
+
     # --- R1 键位强制（Phase 1）：in-process 模式下宿主同样要校验 X-User-Id ---
     # http 模式由核进程校验（代理只透传该头），故此处不重复注册。
     if not core_client.http_mode():
