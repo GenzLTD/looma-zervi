@@ -203,6 +203,9 @@
   "jobs": {
     "title": "职位匹配",
     "tabBrowse": "在招职位",
+    "windowHint": "先选择求职窗口。打开这一页不会开始读简历。",
+    "windowPersonal": "个人求职期",
+    "windowRequired": "请先选择个人求职期或一场招聘会",
     "tabUpload": "上传JD",
     "resumePlaceholder": "在此粘贴简历文本，AI 将为你匹配最合适的职位...",
     "matchStart": "开始匹配",

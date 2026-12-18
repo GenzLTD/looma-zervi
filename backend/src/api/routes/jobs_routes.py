@@ -894,12 +894,11 @@ def job_match():
     data = request.get_json() or {}
     user_id = g.get("user_id", "guest-anon")
     tier = g.get("user_tier", "guest")
-    # 静默期即使同意还在，也不读简历、不拿请求里的正文做匹配。
-    if not seeking.is_active(_db_local(), user_id):
-        return jsonify(
-            error="seeking_inactive",
-            message="求职会话未开启。打开匹配后才会处理简历，静默期不会读取简历。",
-        ), 403
+    # 静默期、场次未开放、或不是本场求职者时，不读简历。
+    window = seeking.require_window(_db_local(), user_id)
+    if isinstance(window, tuple):
+        payload, status = window
+        return jsonify(payload), status
     resume_text = data.get("resume_text", "").strip()
     resume_id_in = (data.get("resume_id") or "").strip()
     # resume_identity.v1: resume_external_id 可替代 resume_id（优先级 resume_text > resume_id > resume_external_id）
@@ -996,15 +995,29 @@ def job_match():
             return jsonify(error="not_found", message=f"职位 {job_id_filter} 不存在"), 404
     else:
         # fair mode 取池：全量 persisted（漏斗在管道内做，不再逐岗串行 LLM）
+        # 选定招聘会时只保留本场已登记企业的岗位，不用演示职位填满。
         persisted = _get_persisted_jobs()
-        target_jobs = persisted if persisted else _fallback_jobs()
-        if fair_attendance and target_jobs:
-            # attendance 过滤需要 companies 表富化（L0 硬过滤的 job.attendance 来源）
-            comp_by_name = _jobfair_company_map()
-            for j in target_jobs:
-                j["attendance"] = (
-                    (comp_by_name.get(j.get("company") or "") or {}).get("attendance") or ""
-                )
+        if window.get("companies") is None:
+            target_jobs = persisted if persisted else _fallback_jobs()
+        else:
+            target_jobs = persisted
+    target_jobs = seeking.jobs_in_window(window, target_jobs)
+    if fair_attendance and target_jobs:
+        # attendance 过滤需要 companies 表富化（L0 硬过滤的 job.attendance 来源）
+        comp_by_name = _jobfair_company_map()
+        for j in target_jobs:
+            j["attendance"] = (
+                (comp_by_name.get(j.get("company") or "") or {}).get("attendance") or ""
+            )
+    if window.get("companies") is not None and not target_jobs:
+        return jsonify(
+            matches=[],
+            total_evaluated=0,
+            session="active",
+            window=window.get("kind"),
+            event_id=window.get("event_id"),
+            message="这场招聘会没有可匹配的岗位。",
+        ), 200
 
     if not target_jobs:
         no_jobs_body = dict(
@@ -1285,13 +1298,37 @@ def seed_demo_jobs():
 
 
 # 注意：/recommend 与 /seeking/* 必须注册在 /<job_id> 之前，否则会被当成 job_id。
+@jobs_bp.route("/seeking/windows", methods=["GET"])
+@require_auth
+def seeking_windows():
+    """可选窗口：个人求职期，以及本人作为求职者、且当前开放的招聘会。"""
+    return jsonify(windows=seeking.list_windows(_db_local(), g.user_id))
+
+
 @jobs_bp.route("/seeking/start", methods=["POST"])
 @require_auth
 @require_consent("jobseeker_core")
 def seeking_start():
-    """打开匹配：求职会话开始。之后才允许读简历做匹配、才允许推荐。"""
-    seeking.start(_db_local(), g.user_id)
-    return jsonify(session="active", active=True)
+    """打开一个窗口。不带 event_id 是个人求职期；带 event_id 只进入那场招聘会。"""
+    data = request.get_json(silent=True) or {}
+    event_id = str(data.get("event_id") or "").strip() or None
+    db = _db_local()
+    if event_id:
+        checked = seeking.check_event(db, g.user_id, event_id)
+        if isinstance(checked, tuple):
+            payload, status = checked
+            return jsonify(payload), status
+        window = checked
+    else:
+        window = {"kind": "personal", "event_id": None, "name": "个人求职期"}
+    seeking.start(db, g.user_id, event_id)
+    return jsonify(
+        session="active",
+        active=True,
+        window=window["kind"],
+        event_id=window["event_id"],
+        event_name=window["name"],
+    )
 
 
 @jobs_bp.route("/seeking/stop", methods=["POST"])
@@ -1305,8 +1342,16 @@ def seeking_stop():
 @jobs_bp.route("/seeking/status", methods=["GET"])
 @require_auth
 def seeking_status():
-    active = seeking.is_active(_db_local(), g.user_id)
-    return jsonify(session="active" if active else "ended", active=active)
+    db = _db_local()
+    session = seeking.current_session(db, g.user_id)
+    event = seeking.describe_event(db, session["event_id"]) if session["active"] else None
+    return jsonify(
+        session="active" if session["active"] else "ended",
+        active=session["active"],
+        window="event" if event else ("personal" if session["active"] else None),
+        event_id=event["event_id"] if event else None,
+        event_name=event["name"] if event else ("个人求职期" if session["active"] else None),
+    )
 
 
 @jobs_bp.route("/recommend", methods=["GET"])
@@ -1316,18 +1361,17 @@ def recommend_jobs():
     """会话内推荐：只用动作记录和 JD 需求。不读简历，不写投递，不发面试。"""
     user_id = g.user_id
     db = _db_local()
-    if not seeking.is_active(db, user_id):
-        return jsonify(
-            error="seeking_inactive",
-            message="求职会话未开启。推荐只在打开匹配之后给出。",
-        ), 403
+    window = seeking.require_window(db, user_id)
+    if isinstance(window, tuple):
+        payload, status = window
+        return jsonify(payload), status
     try:
         limit = int(request.args.get("limit") or 10)
     except ValueError:
         limit = 10
     limit = max(1, min(limit, 100))
     signal = seeking.collect_signals(db, user_id)
-    ranked = seeking.rank_jobs(_get_persisted_jobs(), signal, limit)
+    ranked = seeking.rank_jobs(seeking.jobs_in_window(window, _get_persisted_jobs()), signal, limit)
     if not signal.strip():
         message = "还没有可用的动作记录或 JD 需求，不会改用简历全文。"
     elif not ranked:
@@ -1339,6 +1383,8 @@ def recommend_jobs():
         total=len(ranked),
         limit=limit,
         session="active",
+        window=window.get("kind"),
+        event_id=window.get("event_id"),
         message=message,
     )
 

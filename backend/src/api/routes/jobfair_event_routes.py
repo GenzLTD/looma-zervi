@@ -91,6 +91,8 @@ def create_event():
     name = str(data.get("name") or "").strip()
     if not name:
         return jsonify(error="bad_request", message="请填写招聘会名称"), 400
+    starts_at = str(data.get("starts_at") or "").strip() or None
+    ends_at = str(data.get("ends_at") or "").strip() or None
 
     event_id = str(uuid.uuid4())
     member_id = str(uuid.uuid4())
@@ -98,9 +100,13 @@ def create_event():
     try:
         db = _db()
         with db.get_conn() as conn:
+            from src.api.seeking import _ensure_event_window
+
+            _ensure_event_window(conn)
             conn.execute(
-                "INSERT INTO jobfair_events (id, name, status) VALUES (?, ?, 'open')",
-                (event_id, name),
+                """INSERT INTO jobfair_events (id, name, status, starts_at, ends_at)
+                   VALUES (?, ?, 'open', ?, ?)""",
+                (event_id, name, starts_at, ends_at),
             )
             conn.execute(
                 """INSERT INTO jobfair_event_members (id, event_id, user_id, role)
@@ -111,7 +117,14 @@ def create_event():
         logger.error("jobfair create event failed: %s", e)
         return jsonify(error="db_error", message="开办招聘会失败"), 500
 
-    return jsonify(event={"id": event_id, "name": name, "status": "open", "role": "organizer"}), 201
+    return jsonify(event={
+        "id": event_id,
+        "name": name,
+        "status": "open",
+        "role": "organizer",
+        "starts_at": starts_at,
+        "ends_at": ends_at,
+    }), 201
 
 
 @jobfair_event_bp.route("/events/<event_id>/members", methods=["POST"])

@@ -126,7 +126,9 @@ export default function Jobs() {
   const [dragOver, setDragOver] = useState(false);
 
   const api = useMemo(() => createSaasApiClient(), []);
-  const jobsApi = createJobsApi(api);
+  const jobsApi = useMemo(() => createJobsApi(api), [api]);
+  const [windows, setWindows] = useState<Array<{ kind: string; event_id: string | null; name: string }>>([]);
+  const [seekingWindow, setSeekingWindow] = useState<string | null>(null);
   const creditApi = createCreditApi(api);
   const matchReportsApi = useMemo(() => createMatchReportsApi(api), [api]);
   const { ensureConsent, consentPrompt } = useConsent(() => api);
@@ -143,14 +145,39 @@ export default function Jobs() {
     loadJobs();
   }, [loadJobs]);
 
-  // 打开匹配页才开始求职会话；离开就停。静默期服务端不再读简历。
   useEffect(() => {
-    const seeking = createJobsApi(api);
-    void seeking.startSeeking().catch(() => {});
+    let cancelled = false;
+    jobsApi.seekingWindows()
+      .then((res) => {
+        if (!cancelled) setWindows(res.windows ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setWindows([{ kind: "personal", event_id: null, name: t("jobs.windowPersonal") }]);
+      });
     return () => {
-      void seeking.stopSeeking().catch(() => {});
+      cancelled = true;
     };
-  }, [api]);
+  }, [jobsApi, t]);
+
+  // 离开页面就结束当前窗口。打开页面本身不进入求职期。
+  useEffect(() => {
+    return () => {
+      void jobsApi.stopSeeking().catch(() => {});
+    };
+  }, [jobsApi]);
+
+  const chooseWindow = async (eventId: string | null) => {
+    const key = eventId ?? "personal";
+    try {
+      await jobsApi.startSeeking(eventId ?? undefined);
+      setSeekingWindow(key);
+      setMsg(null);
+    } catch (err) {
+      setSeekingWindow(null);
+      if (err instanceof ApiError && err.body?.message) setMsg(String(err.body.message));
+      else setMsg(t("jobs.windowRequired"));
+    }
+  };
 
   // Prefill resume text brought from /resume (stage-1 → stage-3 bridge)
   useEffect(() => {
@@ -258,6 +285,10 @@ export default function Jobs() {
   };
 
   const handleMatch = async (jobId?: string) => {
+    if (!seekingWindow) {
+      setMsg(t("jobs.windowRequired"));
+      return;
+    }
     if (!resumeText.trim()) {
       setMsg(t("jobs.emptyResume"));
       return;
@@ -474,6 +505,33 @@ export default function Jobs() {
         {t("jobs.title")}
       </h1>
 
+      <div className="mb-6">
+        <p className="text-sm mb-2" style={{ color: "var(--color-text-muted)" }}>
+          {t("jobs.windowHint")}
+        </p>
+        <div className="flex gap-2 flex-wrap">
+          {(windows.length ? windows : [{ kind: "personal", event_id: null, name: t("jobs.windowPersonal") }]).map((item) => {
+            const key = item.event_id ?? "personal";
+            const selected = seekingWindow === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => void chooseWindow(item.event_id)}
+                className="px-3 py-1.5 text-sm rounded-full cursor-pointer"
+                style={{
+                  color: selected ? "#fff" : "var(--color-text-primary)",
+                  backgroundColor: selected ? "var(--color-primary)" : "var(--color-bg-card)",
+                  border: "1px solid var(--color-primary)",
+                }}
+              >
+                {item.name}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* ── Tab Bar ── */}
       <div className="flex gap-1 mb-6 border-b" style={{ borderColor: "#e0e0e0" }}>
         {(["browse", "upload"] as TabId[]).map((id) => (
@@ -543,7 +601,7 @@ export default function Jobs() {
               <div className="flex items-center justify-between">
                 <button
                   onClick={() => handleMatch()}
-                  disabled={!resumeText.trim() || matching}
+                  disabled={!seekingWindow || !resumeText.trim() || matching}
                   className="px-4 py-2 text-sm rounded-lg text-white border-none cursor-pointer disabled:opacity-50 transition-colors"
                   style={{ backgroundColor: "var(--color-primary)" }}
                 >

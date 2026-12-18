@@ -1224,6 +1224,16 @@ class DatabaseManager(CoreDB):
             conn.executescript(SCHEMA_SQL)
             # 旧库的 appointment_sessions 没有 event_id；CREATE IF NOT EXISTS 不会补列。
             try:
+                conn.execute("ALTER TABLE jobfair_events ADD COLUMN starts_at TEXT")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e) and "no such table" not in str(e):
+                    logger.warning("Migration ALTER jobfair_events.starts_at failed: %s", e)
+            try:
+                conn.execute("ALTER TABLE jobfair_events ADD COLUMN ends_at TEXT")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e) and "no such table" not in str(e):
+                    logger.warning("Migration ALTER jobfair_events.ends_at failed: %s", e)
+            try:
                 conn.execute(
                     "ALTER TABLE appointment_sessions ADD COLUMN event_id TEXT"
                 )

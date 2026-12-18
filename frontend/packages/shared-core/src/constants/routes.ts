@@ -65,6 +65,7 @@ export const API_ROUTES = {
   JOBS_MATCH: "/v1/jobs/match",
   JOBS_SEEKING_START: "/v1/jobs/seeking/start",
   JOBS_SEEKING_STOP: "/v1/jobs/seeking/stop",
+  JOBS_SEEKING_WINDOWS: "/v1/jobs/seeking/windows",
   JOBS_UPLOAD: "/v1/jobs/upload",
   JOBS_PARSE: "/v1/jobs/parse",
   // Jobs — HarmonyOS 首页 / 求职门面

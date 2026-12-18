@@ -203,6 +203,9 @@
   "jobs": {
     "title": "Career Opportunities",
     "tabBrowse": "Your roles",
+    "windowHint": "Choose a seeking window first. Opening this page does not read a resume.",
+    "windowPersonal": "Personal seeking period",
+    "windowRequired": "Choose a personal seeking period or a job fair first",
     "tabUpload": "Add a role",
     "resumePlaceholder": "Paste resume text — AI will score fit against your saved roles…",
     "matchStart": "Start matching",

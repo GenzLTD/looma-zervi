@@ -311,17 +311,23 @@ export function createJobsApi(client: MiniApiClientInterface) {
     parse: (text: string) =>
       client.post<{ parsed: ParsedJob }>(API_ROUTES.JOBS_PARSE, { text }),
 
-    startSeeking: () =>
-      client.post<{ session: string; active: boolean }>(API_ROUTES.JOBS_SEEKING_START, {}),
+    startSeeking: (eventId?: string) =>
+      client.post<{ session: string; active: boolean }>(
+        API_ROUTES.JOBS_SEEKING_START,
+        eventId ? { event_id: eventId } : {},
+      ),
+
+    seekingWindows: () =>
+      client.get<{ windows: Array<{ kind: string; event_id: string | null; name: string }> }>(
+        API_ROUTES.JOBS_SEEKING_WINDOWS,
+      ),
 
     stopSeeking: () =>
       client.post<{ session: string; active: boolean }>(API_ROUTES.JOBS_SEEKING_STOP, {}),
 
-    /** Match resume to job listings (with optional job_id filter) */
-    match: async (payload: JobMatchRequest & { job_id?: string; job_description?: string }) => {
-      await client.post(API_ROUTES.JOBS_SEEKING_START, {});
-      return client.post<JobMatchResponse>(API_ROUTES.JOBS_MATCH, payload);
-    },
+    /** 调用前必须已经选定求职窗口。 */
+    match: (payload: JobMatchRequest & { job_id?: string; job_description?: string }) =>
+      client.post<JobMatchResponse>(API_ROUTES.JOBS_MATCH, payload),
   };
 }
 

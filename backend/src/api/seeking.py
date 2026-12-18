@@ -36,9 +36,39 @@ def _ensure(conn) -> None:
             user_id TEXT PRIMARY KEY,
             status TEXT NOT NULL,
             started_at TEXT NOT NULL,
-            ended_at TEXT
+            ended_at TEXT,
+            event_id TEXT
         )"""
     )
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(seeking_sessions)")}
+    if "event_id" not in columns:
+        conn.execute("ALTER TABLE seeking_sessions ADD COLUMN event_id TEXT")
+
+
+def _ensure_event_window(conn) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(jobfair_events)")}
+    if "starts_at" not in columns:
+        conn.execute("ALTER TABLE jobfair_events ADD COLUMN starts_at TEXT")
+    if "ends_at" not in columns:
+        conn.execute("ALTER TABLE jobfair_events ADD COLUMN ends_at TEXT")
+
+
+def _stamp(value: str, now: str) -> str:
+    """日期按当天比较；带时间的值按完整时间比较。"""
+    if len(value) == 10:
+        return now[:10]
+    return now
+
+
+def window_is_open(status: str, starts_at: str, ends_at: str, now: str | None = None) -> bool:
+    if status != "open":
+        return False
+    current = now or _now()
+    if starts_at and _stamp(starts_at, current) < starts_at:
+        return False
+    if ends_at and _stamp(ends_at, current) > ends_at:
+        return False
+    return True
 
 
 def is_active(db, user_id: str) -> bool:
@@ -53,16 +83,32 @@ def is_active(db, user_id: str) -> bool:
     return _cell(row, "status", 0) == "active"
 
 
-def start(db, user_id: str) -> None:
+def current_session(db, user_id: str) -> dict:
+    with db.get_conn() as conn:
+        _ensure(conn)
+        row = conn.execute(
+            "SELECT status, event_id FROM seeking_sessions WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+    active = _cell(row, "status", 0) == "active"
+    event_id = _cell(row, "event_id", 1).strip()
+    return {"active": active, "event_id": event_id or None}
+
+
+def start(db, user_id: str, event_id: str | None = None) -> None:
     now = _now()
     with db.get_conn() as conn:
         _ensure(conn)
         conn.execute(
-            """INSERT INTO seeking_sessions (user_id, status, started_at, ended_at)
-               VALUES (?, 'active', ?, NULL)
+            """INSERT INTO seeking_sessions
+                   (user_id, status, started_at, ended_at, event_id)
+               VALUES (?, 'active', ?, NULL, ?)
                ON CONFLICT(user_id) DO UPDATE SET
-                 status = 'active', started_at = excluded.started_at, ended_at = NULL""",
-            (user_id, now),
+                 status = 'active',
+                 started_at = excluded.started_at,
+                 ended_at = NULL,
+                 event_id = excluded.event_id""",
+            (user_id, now, event_id),
         )
 
 
@@ -71,12 +117,136 @@ def stop(db, user_id: str) -> None:
     with db.get_conn() as conn:
         _ensure(conn)
         conn.execute(
-            """INSERT INTO seeking_sessions (user_id, status, started_at, ended_at)
-               VALUES (?, 'ended', ?, ?)
+            """INSERT INTO seeking_sessions
+                   (user_id, status, started_at, ended_at, event_id)
+               VALUES (?, 'ended', ?, ?, NULL)
                ON CONFLICT(user_id) DO UPDATE SET
-                 status = 'ended', ended_at = excluded.ended_at""",
+                 status = 'ended', ended_at = excluded.ended_at, event_id = NULL""",
             (user_id, now, now),
         )
+
+
+def _event_row(conn, event_id: str):
+    _ensure_event_window(conn)
+    return conn.execute(
+        """SELECT id, name, status, starts_at, ends_at
+           FROM jobfair_events WHERE id = ?""",
+        (event_id,),
+    ).fetchone()
+
+
+def _member_role(conn, event_id: str, user_id: str) -> str:
+    row = conn.execute(
+        """SELECT role FROM jobfair_event_members
+           WHERE event_id = ? AND user_id = ?""",
+        (event_id, user_id),
+    ).fetchone()
+    return _cell(row, "role", 0)
+
+
+def describe_event(db, event_id: str | None) -> dict | None:
+    if not event_id:
+        return None
+    with db.get_conn() as conn:
+        row = _event_row(conn, event_id)
+    if row is None:
+        return None
+    return {
+        "event_id": _cell(row, "id", 0),
+        "name": _cell(row, "name", 1),
+        "status": _cell(row, "status", 2),
+        "starts_at": _cell(row, "starts_at", 3),
+        "ends_at": _cell(row, "ends_at", 4),
+    }
+
+
+def check_event(db, user_id: str, event_id: str) -> dict | tuple:
+    """本场求职者、场次开放、落在起止时间内才可进入。失败时返回 (payload, status)。"""
+    with db.get_conn() as conn:
+        row = _event_row(conn, event_id)
+        role = _member_role(conn, event_id, user_id) if row is not None else ""
+    if row is None:
+        return {"error": "not_found", "message": "招聘会不存在"}, 404
+    name = _cell(row, "name", 1)
+    if not window_is_open(_cell(row, "status", 2), _cell(row, "starts_at", 3), _cell(row, "ends_at", 4)):
+        return {
+            "error": "event_closed",
+            "message": "这场招聘会未开放，或还不在它的起止时间内。",
+            "event_id": event_id,
+        }, 403
+    if role != "jobseeker":
+        return {
+            "error": "not_member",
+            "message": "只有本场求职者可以在这场里打开匹配。",
+            "event_id": event_id,
+        }, 403
+    return {
+        "kind": "event",
+        "event_id": event_id,
+        "name": name,
+        "starts_at": _cell(row, "starts_at", 3),
+        "ends_at": _cell(row, "ends_at", 4),
+    }
+
+
+def list_windows(db, user_id: str) -> list[dict]:
+    windows = [{"kind": "personal", "event_id": None, "name": "个人求职期"}]
+    try:
+        with db.get_conn() as conn:
+            _ensure_event_window(conn)
+            rows = conn.execute(
+                """SELECT e.id, e.name, e.status, e.starts_at, e.ends_at
+                   FROM jobfair_events e
+                   JOIN jobfair_event_members m ON m.event_id = e.id
+                   WHERE m.user_id = ? AND m.role = 'jobseeker'
+                   ORDER BY e.created_at DESC""",
+                (user_id,),
+            ).fetchall()
+    except Exception:
+        return windows
+    for row in rows:
+        if not window_is_open(_cell(row, "status", 2), _cell(row, "starts_at", 3), _cell(row, "ends_at", 4)):
+            continue
+        windows.append({
+            "kind": "event",
+            "event_id": _cell(row, "id", 0),
+            "name": _cell(row, "name", 1),
+            "starts_at": _cell(row, "starts_at", 3),
+            "ends_at": _cell(row, "ends_at", 4),
+        })
+    return windows
+
+
+def require_window(db, user_id: str) -> dict | tuple:
+    """会话必须还开着。若绑了场次，场次关闭或身份不再是求职者时拒绝，且不读简历。"""
+    session = current_session(db, user_id)
+    if not session["active"]:
+        return {
+            "error": "seeking_inactive",
+            "message": "求职会话未开启。打开匹配后才会处理简历，静默期不会读取简历。",
+        }, 403
+    event_id = session["event_id"]
+    if not event_id:
+        return {"kind": "personal", "event_id": None, "name": "个人求职期", "companies": None}
+    checked = check_event(db, user_id, event_id)
+    if isinstance(checked, tuple):
+        return checked
+    with db.get_conn() as conn:
+        rows = conn.execute(
+            """SELECT c.name FROM jobfair_event_companies ec
+               JOIN companies c ON c.id = ec.company_id
+               WHERE ec.event_id = ?""",
+            (event_id,),
+        ).fetchall()
+    checked["companies"] = {_cell(row, "name", 0).strip() for row in rows if _cell(row, "name", 0).strip()}
+    return checked
+
+
+def jobs_in_window(window: dict, jobs: list[dict]) -> list[dict]:
+    companies = window.get("companies")
+    if companies is None:
+        return jobs
+    return [job for job in jobs if str(job.get("company") or "").strip() in companies]
 
 
 def signal_tokens(text: str) -> set[str]:

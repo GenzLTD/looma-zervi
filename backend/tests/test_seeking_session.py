@@ -138,3 +138,98 @@ def test_silent_period_blocks_match_and_recommend_even_with_consent(client, app)
     rec_after = client.get("/v1/jobs/recommend", headers=headers)
     assert rec_after.status_code == 403
     assert rec_after.get_json()["error"] == "seeking_inactive"
+
+
+def _job(conn, job_id: str, title: str, company: str) -> None:
+    conn.execute(
+        """INSERT INTO documents
+               (title, file_path, doc_type, file_size, metadata, status, created_at)
+           VALUES (?, ?, 'job', 1, ?, 'processed', ?)""",
+        (
+            title,
+            f"/fixture/{job_id}.md",
+            json.dumps(
+                {
+                    "job_id": job_id,
+                    "parsed": {"id": job_id, "title": title, "company": company, "description": title},
+                },
+                ensure_ascii=False,
+            ),
+            "2026-12-18T10:00:00",
+        ),
+    )
+
+
+def test_event_window_is_explicit_and_limits_recommendations(client, app):
+    headers, user_id = _register(client, "seek-window@test.com")
+    _grant(client, headers)
+    outsider, _ = _register(client, "seek-outsider@test.com")
+    _grant(client, outsider)
+
+    db = DatabaseManager(app.config["DATABASE_PATH"])
+    with db.get_conn() as conn:
+        conn.execute("INSERT INTO companies (id, name) VALUES ('co-fair', '南粤')")
+        conn.execute("INSERT INTO companies (id, name) VALUES ('co-other', '财务所')")
+        conn.execute(
+            """INSERT INTO jobfair_events (id, name, status, starts_at, ends_at)
+               VALUES ('fair-open', '2026秋招', 'open', '2026-09-01', '2026-12-31')"""
+        )
+        conn.execute(
+            """INSERT INTO jobfair_events (id, name, status, starts_at, ends_at)
+               VALUES ('fair-later', '2099春招', 'open', '2099-03-01', '2099-05-31')"""
+        )
+        conn.execute(
+            """INSERT INTO jobfair_events (id, name, status)
+               VALUES ('fair-closed', '已结束场', 'closed')"""
+        )
+        conn.execute(
+            """INSERT INTO jobfair_event_members (id, event_id, user_id, role)
+               VALUES ('mem-open', 'fair-open', ?, 'jobseeker')""",
+            (user_id,),
+        )
+        conn.execute(
+            """INSERT INTO jobfair_event_members (id, event_id, user_id, role)
+               VALUES ('mem-later', 'fair-later', ?, 'jobseeker')""",
+            (user_id,),
+        )
+        conn.execute(
+            """INSERT INTO jobfair_event_companies (id, event_id, company_id)
+               VALUES ('link-fair', 'fair-open', 'co-fair')"""
+        )
+        _job(conn, "fair-job", "后端开发工程师", "南粤")
+        _job(conn, "other-job", "后端开发工程师", "财务所")
+        conn.execute(
+            """INSERT INTO timeline_events
+                   (id, user_id, event_kind, occurred_at, source_system, title, summary, status)
+               VALUES ('evt-window', ?, 'interaction_log', '2026-12-18T10:01:00', 'test', '后端开发', 'JD 需求是后端开发', 'active')""",
+            (user_id,),
+        )
+
+    windows = client.get("/v1/jobs/seeking/windows", headers=headers)
+    assert windows.status_code == 200, windows.get_json()
+    names = [item["name"] for item in windows.get_json()["windows"]]
+    assert names[0] == "个人求职期"
+    assert "2026秋招" in names
+    assert "2099春招" not in names
+    assert "已结束场" not in names
+
+    later = client.post("/v1/jobs/seeking/start", headers=headers, json={"event_id": "fair-later"})
+    assert later.status_code == 403, later.get_json()
+    assert later.get_json()["error"] == "event_closed"
+
+    closed = client.post("/v1/jobs/seeking/start", headers=headers, json={"event_id": "fair-closed"})
+    assert closed.status_code == 403
+    assert closed.get_json()["error"] == "event_closed"
+
+    stranger = client.post("/v1/jobs/seeking/start", headers=outsider, json={"event_id": "fair-open"})
+    assert stranger.status_code == 403
+    assert stranger.get_json()["error"] == "not_member"
+
+    started = client.post("/v1/jobs/seeking/start", headers=headers, json={"event_id": "fair-open"})
+    assert started.status_code == 200, started.get_json()
+    assert started.get_json()["window"] == "event"
+    assert started.get_json()["event_id"] == "fair-open"
+
+    rec = client.get("/v1/jobs/recommend", headers=headers)
+    assert rec.status_code == 200, rec.get_json()
+    assert [job["id"] for job in rec.get_json()["jobs"]] == ["fair-job"]

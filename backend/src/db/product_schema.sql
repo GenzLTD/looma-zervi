@@ -873,6 +873,8 @@ CREATE TABLE jobfair_events (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL,
     status     TEXT DEFAULT 'draft',           -- draft | open | closed
+    starts_at  TEXT,                           -- 空表示不设开始时间
+    ends_at    TEXT,                           -- 空表示不设结束时间；日期含当天
     created_at TEXT DEFAULT (datetime('now'))
 );
 
