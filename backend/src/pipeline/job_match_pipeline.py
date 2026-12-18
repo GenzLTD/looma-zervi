@@ -233,6 +233,180 @@ def _sanitize_scores(raw: dict) -> dict:
     }
 
 
+# 九项满分合计 130。综合分 0–100 = round(100 * 九项之和 / 130)。
+_DIM_MAX: tuple[tuple[str, int], ...] = (
+    ("background_match", 10),
+    ("skills_overlap", 30),
+    ("experience_relevance", 30),
+    ("seniority", 10),
+    ("language_requirement", 10),
+    ("company_score", 10),
+    ("salary_match", 10),
+    ("location_match", 10),
+    ("culture_workload_match", 10),
+)
+_DIM_SUM = sum(mx for _, mx in _DIM_MAX)
+_EXP_GAP_RE = re.compile(r"经验|实施|项目|经历|年限|部署")
+_DOMAIN_RE = re.compile(r"政务|行业|领域|专业背景")
+_COMM_POS_RE = re.compile(r"沟通|文档|表达|写作|语言")
+_COMM_OK_RE = re.compile(r"尚可|较强|良好|熟练|不错|匹配|较好")
+_COMM_BAD_RE = re.compile(r"沟通不足|表达不足|文档能力不足|语言不足|缺沟通")
+
+
+def _placeholder_dimensions() -> dict[str, int]:
+    return {key: mx // 2 for key, mx in _DIM_MAX}
+
+
+def dimensions_are_placeholder(scores: dict | None) -> bool:
+    """九项都停在中位分时，不是综合分的分解。"""
+    if not isinstance(scores, dict):
+        return False
+    for key, mid in _placeholder_dimensions().items():
+        try:
+            val = int(float(scores.get(key)))
+        except (TypeError, ValueError):
+            return False
+        if val != mid:
+            return False
+    return True
+
+
+def _overall_point_target(overall: int) -> int:
+    """与前端同一套半入整数：避免 Python round 的银行家舍入。"""
+    return (max(0, min(100, overall)) * _DIM_SUM + 50) // 100
+
+
+def _fit_points(raw: list[float], maxima: list[int], target: int) -> list[int]:
+    """把一组正数收成整数，各项不超过满分，总和等于 target。"""
+    n = len(raw)
+    if target <= 0 or n == 0:
+        return [0] * n
+    total = sum(raw)
+    scaled = [p * target / total for p in raw] if total > 0 else [target * mx / _DIM_SUM for mx in maxima]
+    floors = [min(mx, int(p)) for p, mx in zip(scaled, maxima)]
+    leftover = target - sum(floors)
+    order = sorted(
+        range(n),
+        key=lambda i: (scaled[i] - floors[i], maxima[i]),
+        reverse=True,
+    )
+    guard = 0
+    while leftover > 0 and guard < 400:
+        guard += 1
+        moved = False
+        for i in order:
+            if floors[i] < maxima[i]:
+                floors[i] += 1
+                leftover -= 1
+                moved = True
+                if leftover == 0:
+                    break
+        if not moved:
+            break
+    while leftover < 0 and guard < 800:
+        guard += 1
+        i = max(range(n), key=lambda j: floors[j])
+        if floors[i] <= 0:
+            break
+        floors[i] -= 1
+        leftover += 1
+    return floors
+
+
+def _proportional_dimensions(overall: int) -> dict[str, int]:
+    target = _overall_point_target(overall)
+    raw = [overall / 100 * mx for _, mx in _DIM_MAX]
+    fitted = _fit_points(raw, [mx for _, mx in _DIM_MAX], target)
+    return {key: val for (key, _), val in zip(_DIM_MAX, fitted)}
+
+
+def fit_dimensions_to_overall(scores: dict, overall: int) -> dict[str, int]:
+    """保留各项相对高低，把九项之和收到与综合分一致。"""
+    overall = max(0, min(100, int(overall)))
+    raw = []
+    maxima = []
+    for key, mx in _DIM_MAX:
+        try:
+            val = float(scores.get(key) or 0)
+        except (TypeError, ValueError):
+            val = 0
+        raw.append(max(0.0, min(float(mx), val)))
+        maxima.append(mx)
+    fitted = _fit_points(raw, maxima, _overall_point_target(overall))
+    return {key: val for (key, _), val in zip(_DIM_MAX, fitted)}
+
+
+def allocate_dimension_scores(
+    overall: int,
+    *,
+    gaps: list | None = None,
+    missing: list | None = None,
+    matched: list | None = None,
+    summary: str = "",
+    fit_notes: str = "",
+) -> dict[str, int]:
+    """没有模型分项时，按综合分铺开九项，再用差距和匹配依据挪分。
+
+    薪资、地点等正文没提到的项保持综合分的同一比例。
+    经历、技能、背景上的差距从这些项挪到有正面依据的项（如沟通）。
+    挪完后九项之和仍等于综合分对应的满分权重。
+    """
+    try:
+        overall_i = int(float(overall))
+    except (TypeError, ValueError):
+        overall_i = 0
+    overall_i = max(0, min(100, overall_i))
+    dims = _proportional_dimensions(overall_i)
+    if overall_i <= 0:
+        return dims
+
+    gap_rows = [g for g in (gaps or []) if isinstance(g, dict)]
+    missing_skills = [str(s).strip() for s in (missing or []) if str(s).strip()]
+    matched_skills = [str(s).strip() for s in (matched or []) if str(s).strip()]
+    text = " ".join(
+        [
+            summary or "",
+            fit_notes or "",
+            " ".join(missing_skills),
+            " ".join(
+                f"{g.get('skill', '')} {g.get('gap', '')} {g.get('current_level', '')}"
+                for g in gap_rows
+            ),
+        ]
+    )
+
+    exp_pts = 0
+    for g in gap_rows:
+        blob = f"{g.get('skill', '')} {g.get('gap', '')} {g.get('current_level', '')}"
+        if not _EXP_GAP_RE.search(blob):
+            continue
+        priority = str(g.get("priority") or "medium")
+        exp_pts += 2 if priority == "high" else 1 if priority == "medium" else 0
+    skill_pts = max(0, len(missing_skills) - len(matched_skills))
+    bg_pts = 1 if _DOMAIN_RE.search(text) else 0
+    lang_room = 0
+    if _COMM_POS_RE.search(text) and _COMM_OK_RE.search(text) and not _COMM_BAD_RE.search(text):
+        lang_room = 4 if re.search(r"尚可|较强|良好|较好", text) else 2
+    lang_room = min(lang_room, 10 - dims["language_requirement"])
+
+    donors = [
+        ("experience_relevance", exp_pts),
+        ("skills_overlap", skill_pts),
+        ("background_match", bg_pts),
+    ]
+    budget = min(sum(pts for _, pts in donors), lang_room)
+    for key, pts in donors:
+        if budget <= 0 or pts <= 0:
+            continue
+        floor = max(0, dims[key] // 3)
+        room = max(0, dims[key] - floor)
+        move = min(pts, room, budget)
+        dims[key] -= move
+        dims["language_requirement"] += move
+        budget -= move
+    return dims
+
+
 def _default_score() -> dict:
     """Fallback score when LLM fails."""
     summary = "AI 评分暂不可用"
@@ -408,8 +582,7 @@ def pre_rank_jobs(
 
 
 def _sanitize_batch_score(raw: dict) -> dict:
-    """L2 批量打分结果的紧凑 schema 归一化：与 _sanitize_scores 同键集，
-    未评维度取中性默认值（L2 只追求 overall/summary/要点，维度细分不参与排序）。"""
+    """L2 批量打分归一化。模型给了分项就按综合分对齐；没给就按摘要和差距拆开。"""
 
     def _clamp(val, lo, hi, default):
         try:
@@ -418,21 +591,28 @@ def _sanitize_batch_score(raw: dict) -> dict:
             return default
 
     summary = str(raw.get("summary") or "").strip()[:120]
+    overall = _clamp(raw.get("overall"), 0, 100, 50)
+    keywords = _strlist(raw.get("keywords"), 6)
+    fit_bullets = _strlist(raw.get("fit_bullets"), 3)
+    missing = _strlist(raw.get("missing_skills"), 4)
+    provided = {key: _clamp(raw.get(key), 0, mx, mx // 2) for key, mx in _DIM_MAX if key in raw}
+    if provided and not dimensions_are_placeholder({**_placeholder_dimensions(), **provided}):
+        dims = fit_dimensions_to_overall({**_placeholder_dimensions(), **provided}, overall)
+    else:
+        dims = allocate_dimension_scores(
+            overall,
+            missing=missing,
+            matched=keywords,
+            summary=summary,
+            fit_notes=" ".join(fit_bullets),
+        )
     return {
-        "overall": _clamp(raw.get("overall"), 0, 100, 50),
-        "background_match": 5,
-        "skills_overlap": 15,
-        "experience_relevance": 15,
-        "seniority": 5,
-        "language_requirement": 5,
-        "company_score": 5,
-        "salary_match": 5,
-        "location_match": 5,
-        "culture_workload_match": 5,
+        "overall": overall,
+        **dims,
         "summary": summary,
-        "keywords": _strlist(raw.get("keywords"), 6),
-        "fit_bullets": _strlist(raw.get("fit_bullets"), 3),
-        "missing_skills": _strlist(raw.get("missing_skills"), 4),
+        "keywords": keywords,
+        "fit_bullets": fit_bullets,
+        "missing_skills": missing,
         "gap_analysis": [],
         "improvement_plan": "",
     }
@@ -461,10 +641,16 @@ def _score_resume_vs_jobs_batch(resume_text: str, jobs: list[dict]) -> list[dict
         "你是职业成长合伙人 Tatha 引擎，请分析「简历」与下列每个「岗位」的匹配度。"
         "只输出一个 JSON 数组（不要解释、不要代码块），数组长度必须等于岗位数量，"
         "元素顺序与岗位一一对应。每个元素格式：\n"
-        '{"overall": 0到100的整数, "summary": "25字以内匹配摘要", '
+        '{"overall": 0到100的整数, '
+        '"background_match": 0到10, "skills_overlap": 0到30, "experience_relevance": 0到30, '
+        '"seniority": 0到10, "language_requirement": 0到10, "company_score": 0到10, '
+        '"salary_match": 0到10, "location_match": 0到10, "culture_workload_match": 0到10, '
+        '"summary": "25字以内匹配摘要", '
         '"keywords": ["已匹配技能关键词，2-4个"], "fit_bullets": ["匹配要点，2-3条，每条12字以内"], '
         '"missing_skills": ["缺失或偏弱的关键技能，0-4个"]}\n'
-        "评分维度：背景匹配、技能重叠、经历相关性、职级、薪资、地点、公司吸引力。\n\n"
+        "九项必须分开打，禁止全部填中位分。"
+        "overall 必须等于 round(100 * 九项之和 / 130)。"
+        "正文没写到的薪资、地点、公司、强度取该项满分的 overall%。\n\n"
         f"【简历内容】\n{resume_text[:3000]}\n\n" + "\n\n".join(blocks) +
         f"\n\n请输出包含 {len(jobs)} 个元素的 JSON 数组："
     )
@@ -586,6 +772,15 @@ def enrich_gaps_batch(resume_text: str, matches: list[dict]) -> None:
         scores["gap_analysis"] = gap
         scores["missing_skills"] = missing
         scores["improvement_plan"] = plan
+        if dimensions_are_placeholder(scores):
+            scores.update(allocate_dimension_scores(
+                int(scores.get("overall") or 0),
+                gaps=gap,
+                missing=missing,
+                matched=scores.get("keywords") or [],
+                summary=summary,
+                fit_notes=" ".join(scores.get("fit_bullets") or []),
+            ))
         m["gap_analysis"] = gap
         m["missing_skills"] = missing
         m["improvement_plan"] = plan

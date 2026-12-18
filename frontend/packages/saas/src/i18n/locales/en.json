@@ -38,6 +38,8 @@
     "resume": "Resume Optimizer",
     "reports": "Growth Reports",
     "consent": "Privacy & Consent",
+    "mbti": "Personality",
+    "navigator": "Conversation memory",
     "trust": "Trust Profile",
     "admin": "Admin Panel"
   },
@@ -203,8 +205,11 @@
   "jobs": {
     "title": "Career Opportunities",
     "tabBrowse": "Your roles",
-    "windowHint": "Choose a seeking window first. Opening this page does not read a resume.",
+    "windowTitle": "Seeking window",
+    "windowHint": "Choose a personal seeking period or an open job fair here. Opening this page does not read a resume.",
     "windowPersonal": "Personal seeking period",
+    "windowNone": "Nothing selected",
+    "windowCurrent": "Current: {{name}}",
     "windowRequired": "Choose a personal seeking period or a job fair first",
     "tabUpload": "Add a role",
     "resumePlaceholder": "Paste resume text — AI will score fit against your saved roles…",

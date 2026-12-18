@@ -9,6 +9,10 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from src.pipeline.job_match_pipeline import (
+    allocate_dimension_scores,
+    dimensions_are_placeholder,
+)
 from src.thomas_core.compliance.redact import redact_pii
 
 logger = logging.getLogger("looma.match_reports")
@@ -381,15 +385,8 @@ class MatchReportManager:
         }
 
     def _item_to_dict(self, row: dict) -> dict:
-        return {
-            "id": row["id"],
-            "report_id": row["report_id"],
-            "job_title": row["job_title"],
-            "company_name": row["company_name"],
-            "location": row.get("location") or "",
-            "salary_range": row.get("salary_range") or "",
-            "jd_snapshot": row.get("jd_snapshot") or "",
-            "overall_score": row.get("overall_score") or 0,
+        overall = row.get("overall_score") or 0
+        dims = {
             "background_match": row.get("background_match") or 0,
             "skills_overlap": row.get("skills_overlap") or 0,
             "experience_relevance": row.get("experience_relevance") or 0,
@@ -399,6 +396,39 @@ class MatchReportManager:
             "salary_match": row.get("salary_match") or 0,
             "location_match": row.get("location_match") or 0,
             "culture_workload_match": row.get("culture_workload_match") or 0,
+        }
+        gaps = _json_loads(row.get("gap_analysis"), [])
+        missing = _json_loads(row.get("missing_skills"), [])
+        matched = _json_loads(row.get("matched_skills"), [])
+        fit = _json_loads(row.get("fit_bullets"), [])
+        # 旧撮合报告把九项写成中位分。读出时按综合分和差距拆开，不改库里的原值。
+        if dimensions_are_placeholder(dims):
+            dims = allocate_dimension_scores(
+                int(float(overall or 0)),
+                gaps=gaps if isinstance(gaps, list) else [],
+                missing=missing if isinstance(missing, list) else [],
+                matched=matched if isinstance(matched, list) else [],
+                summary=str(row.get("match_reason") or ""),
+                fit_notes=" ".join(fit) if isinstance(fit, list) else "",
+            )
+        return {
+            "id": row["id"],
+            "report_id": row["report_id"],
+            "job_title": row["job_title"],
+            "company_name": row["company_name"],
+            "location": row.get("location") or "",
+            "salary_range": row.get("salary_range") or "",
+            "jd_snapshot": row.get("jd_snapshot") or "",
+            "overall_score": overall,
+            "background_match": dims["background_match"],
+            "skills_overlap": dims["skills_overlap"],
+            "experience_relevance": dims["experience_relevance"],
+            "seniority": dims["seniority"],
+            "language_requirement": dims["language_requirement"],
+            "company_score": dims["company_score"],
+            "salary_match": dims["salary_match"],
+            "location_match": dims["location_match"],
+            "culture_workload_match": dims["culture_workload_match"],
             "match_reason": row.get("match_reason") or "",
             "matched_skills": _json_loads(row.get("matched_skills"), []),
             "missing_skills": _json_loads(row.get("missing_skills"), []),

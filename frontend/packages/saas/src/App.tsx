@@ -36,6 +36,8 @@ import CandidateShare from "./features/candidates/CandidateShare";
 import Candidates from "./features/candidates/Candidates";
 import CandidateDetail from "./features/candidates/CandidateDetail";
 import ConsentSettings from "./features/settings/ConsentSettings";
+import Mbti from "./features/personality/Mbti";
+import NavigatorMemory from "./features/personality/NavigatorMemory";
 import TrustProfile from "./features/trust/TrustProfile";
 import TrustVerify from "./features/trust/TrustVerify";
 import AdminDashboard from "./features/admin/AdminDashboard";
@@ -100,6 +102,8 @@ export default function App() {
               <Route path="/candidates" element={<FeatureGuard><Candidates /></FeatureGuard>} />
               <Route path="/candidates/:id" element={<FeatureGuard><CandidateDetail /></FeatureGuard>} />
               <Route path="/settings/consent" element={<FeatureGuard><ConsentSettings /></FeatureGuard>} />
+              <Route path="/mbti" element={<FeatureGuard><Mbti /></FeatureGuard>} />
+              <Route path="/navigator" element={<FeatureGuard><NavigatorMemory /></FeatureGuard>} />
               <Route element={<SaasAdminGuard />}>
                 <Route path="/admin" element={<FeatureGuard><AdminDashboard /></FeatureGuard>} />
               </Route>

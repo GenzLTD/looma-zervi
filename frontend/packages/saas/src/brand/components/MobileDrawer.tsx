@@ -26,6 +26,8 @@ const NAV_ITEMS: NavItem[] = [
   { path: "/resume", label: "简历解析", icon: "📄" },
   { path: "/candidates", label: "候选人", icon: "👥" },
   { path: "/reports", label: "报表", icon: "📈" },
+  { path: "/mbti", label: "性格测评", icon: "◌" },
+  { path: "/navigator", label: "对话记忆", icon: "◎" },
   { path: "/pricing", label: "定价", icon: "💎" },
   { path: "/settings/consent", label: "隐私设置", icon: "🔒" },
 ];

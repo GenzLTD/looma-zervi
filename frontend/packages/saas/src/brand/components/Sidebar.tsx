@@ -60,6 +60,8 @@ export default function Sidebar() {
       { path: "/jobs", labelKey: IS_OVERSEAS ? "nav.jobsOverseas" : "nav.jobs", icon: "◈" },
       { path: "/resume", labelKey: "nav.resume", icon: "◈" },
       { path: "/reports", labelKey: "nav.reports", icon: "◆" },
+      { path: "/mbti", labelKey: "nav.mbti", icon: "◌" },
+      { path: "/navigator", labelKey: "nav.navigator", icon: "◎" },
       { path: "/settings/consent", labelKey: "nav.consent", icon: "🛡" },
     ];
     if (isAdmin(user?.role)) {

@@ -8,7 +8,6 @@ import {
   createReportsApi,
   formatDate,
   type MatchReport,
-  type MatchReportItem,
   type MatchReportSummary,
   type Report,
   type ReportType,
@@ -17,6 +16,7 @@ import {
 import { createSaasApiClient } from "../../api/saasApiClient";
 import { useSaasAuthStore } from "../auth/authStore";
 import { useConsent } from "../../compliance/useConsent";
+import { displayDimensions, SCORE_DIM_MAX, type GapSignal } from "../hr/scoreBreakdown";
 
 const typeMap: Record<string, { label: string; emoji: string }> = {
   daily: { label: "日报", emoji: "📊" },
@@ -24,17 +24,25 @@ const typeMap: Record<string, { label: string; emoji: string }> = {
   monthly: { label: "月报", emoji: "📋" },
 };
 
-const SCORE_KEYS: { key: keyof MatchReportItem; label: string; max: number }[] = [
-  { key: "background_match", label: "背景", max: 10 },
-  { key: "skills_overlap", label: "技能", max: 30 },
-  { key: "experience_relevance", label: "经历", max: 30 },
-  { key: "seniority", label: "职级", max: 10 },
-  { key: "language_requirement", label: "语言", max: 10 },
-  { key: "company_score", label: "公司", max: 10 },
-  { key: "salary_match", label: "薪资", max: 10 },
-  { key: "location_match", label: "地点", max: 10 },
-  { key: "culture_workload_match", label: "强度", max: 10 },
-];
+const SCORE_LABELS: Record<string, string> = {
+  background_match: "背景",
+  skills_overlap: "技能",
+  experience_relevance: "经历",
+  seniority: "职级",
+  language_requirement: "语言",
+  company_score: "公司",
+  salary_match: "薪资",
+  location_match: "地点",
+  culture_workload_match: "强度",
+};
+
+const PRIORITY_LABEL: Record<string, string> = { high: "高", medium: "中", low: "低" };
+
+function barColor(percent: number): string {
+  if (percent >= 80) return "var(--color-success)";
+  if (percent >= 60) return "var(--color-warning)";
+  return "var(--color-danger)";
+}
 
 const SHARE_DIMS: { id: ShareDimension; label: string }[] = [
   { id: "skills", label: "技能标签" },
@@ -388,41 +396,72 @@ export default function Reports() {
                         </span>
                       </div>
                       <div className="space-y-1 mb-2">
-                        {SCORE_KEYS.map(({ key, label, max }) => {
-                          const val = Number(item[key] ?? 0);
-                          return (
-                            <div key={key} className="flex items-center gap-2 text-xs">
-                              <span className="w-8 shrink-0" style={{ color: "var(--color-text-muted)" }}>
-                                {label}
-                              </span>
-                              <div className="flex-1 h-1.5 rounded-full" style={{ backgroundColor: "#e5e7eb" }}>
-                                <div
-                                  className="h-1.5 rounded-full"
-                                  style={{
-                                    width: `${Math.min(100, (val / max) * 100)}%`,
-                                    backgroundColor: "var(--color-primary)",
-                                  }}
-                                />
+                        {(() => {
+                          const dims = displayDimensions(item as unknown as Record<string, number>, {
+                            overall: Number(item.overall_score) || 0,
+                            gaps: item.gap_analysis as GapSignal[],
+                            missing: item.missing_skills,
+                            matched: item.matched_skills,
+                            summary: item.match_reason,
+                            fitNotes: (item.fit_bullets || []).join(" "),
+                          });
+                          return SCORE_DIM_MAX.map(({ key, max }) => {
+                            const val = Number(dims[key] ?? 0);
+                            const percent = Math.min(100, (val / max) * 100);
+                            return (
+                              <div key={key} className="flex items-center gap-2 text-xs">
+                                <span className="w-8 shrink-0" style={{ color: "var(--color-text-muted)" }}>
+                                  {SCORE_LABELS[key]}
+                                </span>
+                                <div className="flex-1 h-1.5 rounded-full" style={{ backgroundColor: "#e5e7eb" }}>
+                                  <div
+                                    className="h-1.5 rounded-full"
+                                    style={{
+                                      width: `${percent}%`,
+                                      backgroundColor: barColor(percent),
+                                    }}
+                                  />
+                                </div>
+                                <span className="w-12 text-right" style={{ color: "var(--color-text-secondary)" }}>
+                                  {val}/{max}
+                                </span>
                               </div>
-                              <span style={{ color: "var(--color-text-secondary)" }}>{val}/{max}</span>
-                            </div>
-                          );
-                        })}
+                            );
+                          });
+                        })()}
                       </div>
                       {item.match_reason && (
-                        <p className="text-xs mb-1" style={{ color: "var(--color-text-secondary)" }}>
+                        <p className="text-xs mb-2" style={{ color: "var(--color-text-secondary)" }}>
                           {item.match_reason}
                         </p>
                       )}
                       {item.gap_analysis?.length > 0 && (
-                        <p className="text-xs" style={{ color: "var(--color-warning)" }}>
-                          差距：{item.gap_analysis.map((g) => `${g.skill}(${g.priority})`).join("、")}
-                        </p>
-                      )}
-                      {item.improvement_plan && (
-                        <p className="text-xs mt-1 whitespace-pre-wrap" style={{ color: "var(--color-text-muted)" }}>
-                          {item.improvement_plan}
-                        </p>
+                        <ul className="space-y-2 mb-1">
+                          {item.gap_analysis.map((g, gi) => (
+                            <li key={`${g.skill}-${gi}`} className="text-xs">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-medium" style={{ color: "var(--color-text-primary)" }}>
+                                  {g.skill}
+                                </span>
+                                <span style={{ color: "var(--color-warning)" }}>
+                                  {PRIORITY_LABEL[g.priority] || g.priority}
+                                </span>
+                                {g.estimated_effort && (
+                                  <span style={{ color: "var(--color-text-muted)" }}>{g.estimated_effort}</span>
+                                )}
+                              </div>
+                              {(g.current_level || g.required_level) && (
+                                <p style={{ color: "var(--color-text-secondary)" }}>
+                                  {g.current_level}
+                                  {g.required_level ? ` → ${g.required_level}` : ""}
+                                </p>
+                              )}
+                              {g.suggestion && (
+                                <p style={{ color: "var(--color-text-secondary)" }}>{g.suggestion}</p>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
                       )}
                     </li>
                   ))}

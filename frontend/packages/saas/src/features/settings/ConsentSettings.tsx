@@ -3,6 +3,7 @@
  * Three primary tiers for the jobseeker path + other scopes.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   CONSENT_PACKAGES,
   CONSENT_PRIMARY_TIERS,
@@ -21,6 +22,11 @@ const OTHER_SCOPES: ConsentScope[] = [
   "navigator_memory",
 ];
 
+const SCOPE_PAGES: Partial<Record<ConsentScope, string>> = {
+  mbti_analyze: "/mbti",
+  navigator_memory: "/navigator",
+};
+
 const TIER_HINT: Record<PrimaryConsentScope, string> = {
   jobseeker_core: "第 1 层 · 求职主路径必选",
   credit_query: "第 2 层 · 查企业风险时单独同意",
@@ -30,17 +36,21 @@ const TIER_HINT: Record<PrimaryConsentScope, string> = {
 function ScopeCard({
   scope,
   granted,
-  revoking,
+  busy,
   onRevoke,
+  onGrant,
   hint,
   covered,
+  page,
 }: {
   scope: ConsentScope;
   granted: boolean;
-  revoking: boolean;
+  busy: boolean;
   onRevoke: () => void;
+  onGrant?: () => void;
   hint?: string;
   covered?: ConsentScope[];
+  page?: string;
 }) {
   return (
     <div
@@ -80,21 +90,38 @@ function ScopeCard({
           </p>
         )}
       </div>
-      {granted && (
-        <button
-          type="button"
-          onClick={onRevoke}
-          disabled={revoking}
-          className="shrink-0 text-xs px-3 py-1.5 rounded border cursor-pointer bg-transparent transition-colors"
-          style={{
-            borderColor: "#e0e0e0",
-            color: "var(--color-danger)",
-            opacity: revoking ? 0.5 : 1,
-          }}
-        >
-          {revoking ? "撤回中…" : "撤回授权"}
-        </button>
-      )}
+      <div className="shrink-0 flex flex-col items-end gap-2">
+        {page && (
+          <Link to={page} className="text-xs no-underline" style={{ color: "var(--color-primary)" }}>
+            去使用
+          </Link>
+        )}
+        {granted ? (
+          <button
+            type="button"
+            onClick={onRevoke}
+            disabled={busy}
+            className="text-xs px-3 py-1.5 rounded border cursor-pointer bg-transparent transition-colors"
+            style={{
+              borderColor: "#e0e0e0",
+              color: "var(--color-danger)",
+              opacity: busy ? 0.5 : 1,
+            }}
+          >
+            {busy ? "撤回中…" : "撤回授权"}
+          </button>
+        ) : onGrant ? (
+          <button
+            type="button"
+            onClick={onGrant}
+            disabled={busy}
+            className="text-xs px-3 py-1.5 rounded border-none text-white cursor-pointer"
+            style={{ backgroundColor: "var(--color-primary)", opacity: busy ? 0.5 : 1 }}
+          >
+            {busy ? "授权中…" : "授权"}
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -105,7 +132,7 @@ export default function ConsentSettings() {
   const [status, setStatus] = useState<Partial<Record<ConsentScope, boolean>>>({});
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
-  const [revoking, setRevoking] = useState<ConsentScope | null>(null);
+  const [busyScope, setBusyScope] = useState<ConsentScope | null>(null);
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -129,7 +156,7 @@ export default function ConsentSettings() {
     const label = CONSENT_SCOPE_LABELS[scope];
     if (!window.confirm(`确定撤回「${label}」授权？撤回后相关功能需重新同意。`)) return;
 
-    setRevoking(scope);
+    setBusyScope(scope);
     setMsg(null);
     try {
       await complianceApi.revoke(scope);
@@ -138,7 +165,23 @@ export default function ConsentSettings() {
     } catch {
       setMsg(`撤回失败：${label}`);
     } finally {
-      setRevoking(null);
+      setBusyScope(null);
+    }
+  };
+
+  const handleGrant = async (scope: ConsentScope) => {
+    if (status[scope]) return;
+    const label = CONSENT_SCOPE_LABELS[scope];
+    setBusyScope(scope);
+    setMsg(null);
+    try {
+      await complianceApi.grant(scope);
+      setMsg(`已授权：${label}`);
+      await loadStatus();
+    } catch {
+      setMsg(`授权失败：${label}`);
+    } finally {
+      setBusyScope(null);
     }
   };
 
@@ -173,7 +216,7 @@ export default function ConsentSettings() {
                 key={scope}
                 scope={scope}
                 granted={Boolean(status[scope])}
-                revoking={revoking === scope}
+                busy={busyScope === scope}
                 onRevoke={() => void handleRevoke(scope)}
                 hint={TIER_HINT[scope]}
                 covered={CONSENT_PACKAGES[scope]}
@@ -190,8 +233,10 @@ export default function ConsentSettings() {
                 key={scope}
                 scope={scope}
                 granted={Boolean(status[scope])}
-                revoking={revoking === scope}
+                busy={busyScope === scope}
                 onRevoke={() => void handleRevoke(scope)}
+                onGrant={() => void handleGrant(scope)}
+                page={SCOPE_PAGES[scope]}
               />
             ))}
           </div>

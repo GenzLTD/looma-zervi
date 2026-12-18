@@ -123,8 +123,56 @@ class NavigatorMemory:
 
     def _get_store(self, user_id: str) -> NavigatorMemoryStore:
         if user_id not in self._stores:
-            self._stores[user_id] = NavigatorMemoryStore(user_id=user_id)
+            store = NavigatorMemoryStore(user_id=user_id)
+            self._hydrate(store)
+            self._stores[user_id] = store
         return self._stores[user_id]
+
+    def _persist(self, user_id: str, entry: MemoryEntry) -> None:
+        if not self._db or not user_id:
+            return
+        try:
+            self._db.record_navigator_memory(
+                user_id,
+                entry.level.value,
+                entry.content,
+                context=entry.context,
+                domain=entry.domain,
+                importance=entry.importance,
+                session_id=entry.session_id,
+            )
+        except Exception as e:
+            logger.warning("navigator memory persist failed: %s", e)
+
+    def _hydrate(self, store: NavigatorMemoryStore) -> None:
+        if not self._db or not store.user_id:
+            return
+        try:
+            rows = self._db.get_navigator_memories(store.user_id, limit=40)
+        except Exception as e:
+            logger.warning("navigator memory hydrate failed: %s", e)
+            return
+        for row in reversed(rows or []):
+            level = str(row.get("memory_level") or "surface")
+            content = str(row.get("content") or "")
+            entry = MemoryEntry(
+                memory_id=f"db_{row.get('id') or content[:12]}",
+                level=MemoryLevel(level) if level in MemoryLevel._value2member_map_ else MemoryLevel.SURFACE,
+                content=content,
+                context=str(row.get("context") or ""),
+                domain=row.get("domain"),
+                choice=row.get("choice") or content,
+                importance=float(row.get("importance") or 1),
+                created_at=_memory_timestamp(row.get("created_at")),
+                referenced_count=int(row.get("referenced_count") or 0),
+                session_id=row.get("session_id"),
+            )
+            if entry.level == MemoryLevel.DEEP:
+                store.deep.append(entry)
+            elif entry.level == MemoryLevel.FRAGMENT:
+                store.fragments.append(entry)
+            else:
+                store.surface.append(entry)
 
     # ---- Recording ----
 
@@ -149,6 +197,7 @@ class NavigatorMemory:
             session_id=session_id,
         )
         store.surface.append(entry)
+        self._persist(user_id, entry)
 
         # Auto-promote to deep memory if important enough
         if importance >= 3.0:
@@ -163,6 +212,7 @@ class NavigatorMemory:
                 session_id=session_id,
             )
             store.deep.append(deep_entry)
+            self._persist(user_id, deep_entry)
 
         logger.debug(f"Memory recorded: {entry.flag()} importance={importance}")
 
@@ -351,12 +401,25 @@ class NavigatorMemory:
     def get_memory_stats(self, user_id: str) -> dict:
         """Get memory stats for debugging/admin."""
         store = self._get_store(user_id)
+        remembered = sorted(
+            [*store.deep, *store.surface],
+            key=lambda m: m.created_at,
+            reverse=True,
+        )
         return {
             "surface_count": len(store.surface),
             "deep_count": len(store.deep),
             "fragment_count": len(store.fragments),
             "taboo_topics": store.taboo_triggers,
             "total_sessions": store.total_sessions,
+            "recent": [
+                {
+                    "domain": m.domain or "",
+                    "choice": m.choice or m.content,
+                    "level": m.level.value,
+                }
+                for m in remembered[:12]
+            ],
         }
 
 
@@ -367,10 +430,24 @@ class NavigatorMemory:
 _memory: NavigatorMemory | None = None
 
 
+def _memory_timestamp(value) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value:
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(value).timestamp()
+        except ValueError:
+            return time.time()
+    return time.time()
+
+
 def get_navigator_memory(db=None) -> NavigatorMemory:
     global _memory
     if _memory is None:
         _memory = NavigatorMemory(db=db)
+    elif db is not None and _memory._db is None:
+        _memory._db = db
     return _memory
 
 

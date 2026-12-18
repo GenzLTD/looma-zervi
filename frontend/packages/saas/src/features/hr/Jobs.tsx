@@ -31,6 +31,7 @@ import { useConsent } from "../../compliance/useConsent";
 import { IS_OVERSEAS } from "../../config/region";
 import QuotaExhaustedModal from "../../brand/components/QuotaExhaustedModal";
 import { loadResumeMatchId, loadResumeMatchText } from "./resumeMatchBridge";
+import { displayDimensions, SCORE_DIM_MAX } from "./scoreBreakdown";
 import { useSaasAuthStore } from "../auth/authStore";
 
 function isQuotaExceeded(err: unknown): boolean {
@@ -40,19 +41,6 @@ function isQuotaExceeded(err: unknown): boolean {
     err.body?.error === "quota_exceeded"
   );
 }
-
-/** Align with backend 9 sub-dimensions + overall (product docs call this 11-dim). */
-const SCORE_DIMS: { key: string; max: number }[] = [
-  { key: "background_match", max: 10 },
-  { key: "skills_overlap", max: 30 },
-  { key: "experience_relevance", max: 30 },
-  { key: "seniority", max: 10 },
-  { key: "language_requirement", max: 10 },
-  { key: "company_score", max: 10 },
-  { key: "salary_match", max: 10 },
-  { key: "location_match", max: 10 },
-  { key: "culture_workload_match", max: 10 },
-];
 
 function priorityColor(priority: GapItem["priority"]): string {
   if (priority === "high") return "var(--color-danger)";
@@ -480,10 +468,10 @@ export default function Jobs() {
         />
       </div>
       <span
-        className="w-6 text-left font-mono"
+        className="w-12 text-left font-mono"
         style={{ color: "var(--color-text-secondary)" }}
       >
-        {value}
+        {value}/{max}
       </span>
     </div>
   );
@@ -505,8 +493,17 @@ export default function Jobs() {
         {t("jobs.title")}
       </h1>
 
-      <div className="mb-6">
-        <p className="text-sm mb-2" style={{ color: "var(--color-text-muted)" }}>
+      <section
+        className="mb-6 rounded-xl p-4"
+        style={{
+          backgroundColor: "var(--color-bg-card)",
+          border: "1px solid var(--color-primary)",
+        }}
+      >
+        <h2 className="text-base font-semibold" style={{ color: "var(--color-text-primary)" }}>
+          {t("jobs.windowTitle")}
+        </h2>
+        <p className="text-sm mt-1 mb-3" style={{ color: "var(--color-text-muted)" }}>
           {t("jobs.windowHint")}
         </p>
         <div className="flex gap-2 flex-wrap">
@@ -518,10 +515,10 @@ export default function Jobs() {
                 key={key}
                 type="button"
                 onClick={() => void chooseWindow(item.event_id)}
-                className="px-3 py-1.5 text-sm rounded-full cursor-pointer"
+                className="px-4 py-2 text-sm font-medium rounded-full cursor-pointer"
                 style={{
                   color: selected ? "#fff" : "var(--color-text-primary)",
-                  backgroundColor: selected ? "var(--color-primary)" : "var(--color-bg-card)",
+                  backgroundColor: selected ? "var(--color-primary)" : "transparent",
                   border: "1px solid var(--color-primary)",
                 }}
               >
@@ -530,7 +527,16 @@ export default function Jobs() {
             );
           })}
         </div>
-      </div>
+        <p className="text-sm mt-3" style={{ color: "var(--color-text-primary)" }}>
+          {seekingWindow
+            ? t("jobs.windowCurrent", {
+                name: (windows.length ? windows : [{ event_id: null, name: t("jobs.windowPersonal") }])
+                  .find((item) => (item.event_id ?? "personal") === seekingWindow)?.name
+                  ?? t("jobs.windowPersonal"),
+              })
+            : t("jobs.windowNone")}
+        </p>
+      </section>
 
       {/* ── Tab Bar ── */}
       <div className="flex gap-1 mb-6 border-b" style={{ borderColor: "#e0e0e0" }}>
@@ -691,13 +697,20 @@ export default function Jobs() {
                         {m.salary_range && ` · ${m.salary_range}`}
                       </p>
 
-                      {/* Multi-dimension scores (9 sub-dims) */}
                       <div className="space-y-1.5 mb-3">
-                        {SCORE_DIMS.map(({ key, max }) => {
-                          const scores = m.scores as unknown as Record<string, number>;
-                          const val = Number(scores?.[key] ?? 5);
-                          return renderScoreBar(t(`jobs.scores.${key}`), val, max);
-                        })}
+                        {(() => {
+                          const dims = displayDimensions(m.scores as unknown as Record<string, number>, {
+                            overall: m.scores?.overall,
+                            gaps: m.gap_analysis,
+                            missing: m.missing_skills,
+                            matched: m.matched_skills,
+                            summary: m.reason,
+                            fitNotes: (m.fit_bullets || []).join(" "),
+                          });
+                          return SCORE_DIM_MAX.map(({ key, max }) =>
+                            renderScoreBar(t(`jobs.scores.${key}`), dims[key] ?? 0, max),
+                          );
+                        })()}
                       </div>
 
                       {/* Summary + keywords */}

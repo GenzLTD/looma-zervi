@@ -38,6 +38,8 @@
     "resume": "简历解析",
     "reports": "报告中心",
     "consent": "隐私授权",
+    "mbti": "性格测评",
+    "navigator": "对话记忆",
     "trust": "信任档案",
     "admin": "管理看板"
   },
@@ -203,8 +205,11 @@
   "jobs": {
     "title": "职位匹配",
     "tabBrowse": "在招职位",
-    "windowHint": "先选择求职窗口。打开这一页不会开始读简历。",
+    "windowTitle": "求职窗口",
+    "windowHint": "在这里选择个人求职期，或一场正在开放的招聘会。打开这一页不会开始读简历。",
     "windowPersonal": "个人求职期",
+    "windowNone": "当前未选择",
+    "windowCurrent": "当前：{{name}}",
     "windowRequired": "请先选择个人求职期或一场招聘会",
     "tabUpload": "上传JD",
     "resumePlaceholder": "在此粘贴简历文本，AI 将为你匹配最合适的职位...",
