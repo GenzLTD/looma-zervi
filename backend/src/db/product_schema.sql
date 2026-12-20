@@ -901,6 +901,18 @@ CREATE TABLE jobfair_event_companies (
     UNIQUE(event_id, company_id)
 );
 
+-- 招聘会现场签到。只记账，不写入 jobfair_event_members。
+CREATE TABLE jobfair_checkins (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL,
+    event_id      TEXT,
+    intent        TEXT DEFAULT '',
+    checked_in_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+CREATE INDEX idx_jobfair_checkins_user
+    ON jobfair_checkins(user_id, checked_in_at DESC);
+
 -- ============================================
 -- US1 agc-release-readiness: account_deletions（注销审计）
 -- 写入方为宿主 account 路由（/v1/account/delete）；email_before 脱敏存储；

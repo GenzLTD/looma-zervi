@@ -15,6 +15,7 @@ Endpoints (url_prefix=/v1/jobfair):
   POST /events/<event_id>/fit          会前适配评估（决策层）：
                                        简历/技能画像 vs 本场已登记企业 + 已发布 JD，
                                        回答「值不值得去」，与预约无关
+  POST /check-in                       现场签到。只写 jobfair_checkins，不授予成员
 """
 from __future__ import annotations
 
@@ -476,6 +477,53 @@ def _resolve_fit_resume(data: dict, user_id: str) -> tuple[str, str]:
     if text.strip():
         return text[:_MAX_RESUME_TEXT], "attachment"
     return "", ""
+
+
+@jobfair_event_bp.route("/check-in", methods=["POST"])
+@require_auth
+@require_consent("jobseeker_core")
+def check_in():
+    """现场签到。已登录且已授 jobseeker_core。只记账，不写入本场成员。
+
+    Body: { "event_id": "...", "intent": "..." }。event_id 必填；intent 可选。
+    不读简历，不返回 token，不把签到人写成 jobseeker。
+    """
+    data = request.get_json(silent=True) or {}
+    user_id = str(g.user_id)
+    event_id = str(data.get("event_id") or "").strip()
+    intent = str(data.get("intent") or "").strip()
+    if not event_id:
+        return jsonify(error="bad_request", message="请指定招聘会"), 400
+
+    checkin_id = str(uuid.uuid4())
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            event = conn.execute(
+                "SELECT id, status FROM jobfair_events WHERE id = ?",
+                (event_id,),
+            ).fetchone()
+            if not event:
+                return jsonify(error="not_found", message="招聘会不存在"), 404
+            if dict(event)["status"] == "closed":
+                return jsonify(error="forbidden", message="招聘会已结束"), 403
+            conn.execute(
+                """INSERT INTO jobfair_checkins (id, user_id, event_id, intent)
+                   VALUES (?, ?, ?, ?)""",
+                (checkin_id, user_id, event_id, intent),
+            )
+    except Exception as e:
+        logger.error("jobfair check-in failed: %s", e)
+        return jsonify(error="db_error", message="签到失败"), 500
+
+    logger.info("jobfair check-in event=%s user=%s checkin=%s", event_id, user_id, checkin_id)
+    return jsonify(
+        checked_in=True,
+        checkin_id=checkin_id,
+        user_id=user_id,
+        event_id=event_id,
+        intent=intent,
+    )
 
 
 @jobfair_event_bp.route("/events/<event_id>/fit", methods=["POST"])
