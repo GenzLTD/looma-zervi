@@ -356,6 +356,146 @@ def admin_health():
     })
 
 
+# ── P1: 用户与权限管理 ──
+
+def _admin_request_ip() -> str:
+    raw = request.headers.get("X-Forwarded-For") or request.remote_addr or ""
+    return raw.split(",")[0].strip()
+
+
+def _admin_int_arg(name: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        value = int(request.args.get(name, default))
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+@admin_bp.route("/admin/users", methods=["GET"])
+@require_auth
+def admin_users():
+    """Pager + server-side filters for the admin user table."""
+    err = _require_admin()
+    if err:
+        return err
+
+    page = _admin_int_arg("page", 1, 1, 100000)
+    page_size = _admin_int_arg("page_size", 50, 1, 100)
+    status = request.args.get("status") or "active"
+    if status not in ("active", "deleted", "all"):
+        status = "active"
+    if status == "all":
+        status = None
+
+    return jsonify(_get_db().get_admin_users(
+        q=request.args.get("q"),
+        role=request.args.get("role"),
+        tier=request.args.get("tier"),
+        status=status,
+        page=page,
+        page_size=page_size,
+    ))
+
+
+@admin_bp.route("/admin/users/<user_id>", methods=["GET"])
+@require_auth
+def admin_user_detail(user_id):
+    err = _require_admin()
+    if err:
+        return err
+
+    detail = _get_db().get_admin_user_detail(user_id)
+    if not detail:
+        return jsonify(error="not_found", message="user not found"), 404
+    return jsonify(detail)
+
+
+@admin_bp.route("/admin/users/<user_id>", methods=["PATCH"])
+@require_auth
+def admin_user_update(user_id):
+    """Role/tier-only update. Password/email are deliberately not editable here."""
+    err = _require_admin()
+    if err:
+        return err
+
+    payload = request.get_json(silent=True) or {}
+    changes = {k: payload.get(k) for k in ("role", "tier") if k in payload}
+    if not changes:
+        return jsonify(error="bad_request", message="only role/tier can be updated"), 400
+    if any(not isinstance(v, str) or not v.strip() for v in changes.values()):
+        return jsonify(error="bad_request", message="role/tier must be non-empty strings"), 400
+
+    result = _get_db().update_admin_user(
+        user_id,
+        changes.get("role"),
+        changes.get("tier"),
+        g.user_id,
+        _admin_request_ip(),
+        request.headers.get("User-Agent", ""),
+    )
+    error = result.get("error")
+    if error == "not_found":
+        return jsonify(error="not_found", message="user not found"), 404
+    if error == "invalid_value":
+        return jsonify(error="bad_request", message="invalid role or tier"), 400
+    if error == "no_change":
+        return jsonify(error="no_change", message="nothing changed"), 400
+    if error == "last_admin":
+        return jsonify(error="last_admin", message="cannot demote the last active admin"), 409
+
+    logger.info(
+        "admin %s updated user %s: %s -> %s",
+        g.user_id, user_id, result["before"], result["after"],
+    )
+    return jsonify({"ok": True, "user_id": user_id, **result})
+
+
+@admin_bp.route("/admin/users/<user_id>/consents", methods=["GET"])
+@require_auth
+def admin_user_consents(user_id):
+    err = _require_admin()
+    if err:
+        return err
+
+    limit = _admin_int_arg("limit", 50, 1, 200)
+    return jsonify({
+        "user_id": user_id,
+        "consents": _get_db().get_admin_user_consents(user_id, limit=limit),
+    })
+
+
+@admin_bp.route("/admin/users/<user_id>/orders", methods=["GET"])
+@require_auth
+def admin_user_orders(user_id):
+    err = _require_admin()
+    if err:
+        return err
+
+    limit = _admin_int_arg("limit", 50, 1, 200)
+    return jsonify({
+        "user_id": user_id,
+        "orders": _get_db().get_admin_user_orders(user_id, limit=limit),
+    })
+
+
+@admin_bp.route("/admin/audit-log", methods=["GET"])
+@require_auth
+def admin_audit_log():
+    err = _require_admin()
+    if err:
+        return err
+
+    limit = _admin_int_arg("limit", 50, 1, 200)
+    logs = _get_db().get_admin_audit_logs(
+        action=request.args.get("action"),
+        actor=request.args.get("actor"),
+        resource_type=request.args.get("resource_type"),
+        resource_id=request.args.get("resource_id"),
+        limit=limit,
+    )
+    return jsonify({"logs": logs, "count": len(logs), "limit": limit})
+
+
 # ── LLM 运维面 (ServBay 风格三件套：依赖卡片 + 模型适配清单 + 24h 仪表) ──
 
 def _require_admin_manual():

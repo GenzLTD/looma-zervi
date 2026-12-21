@@ -757,6 +757,58 @@ export function createAdminApi(client: ApiClient) {
     /** Enhanced system health */
     health: () =>
       client.get<import("../types/admin").AdminHealthResponse>(API_ROUTES.ADMIN_HEALTH),
+
+    /** P1: paged user list */
+    users: (params?: {
+      q?: string;
+      role?: string;
+      tier?: string;
+      status?: "active" | "deleted" | "all";
+      page?: number;
+      page_size?: number;
+    }) =>
+      client.get<import("../types/admin").AdminUsersResponse>(API_ROUTES.ADMIN_USERS, params),
+
+    /** P1: one user with bounded consents/orders context */
+    user: (id: string) =>
+      client.get<import("../types/admin").AdminUserDetail>(
+        `${API_ROUTES.ADMIN_USER}/${encodeURIComponent(id)}`,
+      ),
+
+    /** P1: role/tier-only update; all changes are audited server-side */
+    updateUser: (
+      id: string,
+      payload: import("../types/admin").AdminUserUpdatePayload,
+    ) =>
+      client.patch<{ ok: boolean; user_id: string }>(
+        `${API_ROUTES.ADMIN_USER}/${encodeURIComponent(id)}`,
+        payload,
+      ),
+
+    userConsents: (id: string, limit = 50) =>
+      client.get<{ user_id: string; consents: import("../types/admin").AdminUserConsent[] }>(
+        `${API_ROUTES.ADMIN_USER}/${encodeURIComponent(id)}/consents`,
+        { limit },
+      ),
+
+    userOrders: (id: string, limit = 50) =>
+      client.get<{ user_id: string; orders: import("../types/admin").AdminUserOrder[] }>(
+        `${API_ROUTES.ADMIN_USER}/${encodeURIComponent(id)}/orders`,
+        { limit },
+      ),
+
+    /** P1: admin write audit trail */
+    auditLog: (params?: {
+      action?: string;
+      actor?: string;
+      resource_type?: string;
+      resource_id?: string;
+      limit?: number;
+    }) =>
+      client.get<import("../types/admin").AdminAuditLogResponse>(
+        API_ROUTES.ADMIN_AUDIT_LOG,
+        params,
+      ),
   };
 }
 

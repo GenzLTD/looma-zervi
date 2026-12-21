@@ -1,0 +1,21 @@
+diff --git a/docker/nginx.conf b/docker/nginx.conf
+--- a/docker/nginx.conf
++++ b/docker/nginx.conf
+@@ -85,7 +85,7 @@ server {
+         }
+ 
+         location / {
+-            root /var/www/saas/dist;
++            root /var/www/admin/dist;
+             index index.html;
+             try_files $uri $uri/ /index.html;
+         }
+@@ -201,7 +201,7 @@ server {
+ 
+         # T-space SPA
+         location / {
+-            root /var/www/saas/dist;
++            root /var/www/admin/dist;
+             index index.html;
+             try_files $uri $uri/ /index.html;
+         }

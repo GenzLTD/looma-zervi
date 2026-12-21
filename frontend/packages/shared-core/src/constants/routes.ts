@@ -187,4 +187,7 @@ export const API_ROUTES = {
   ADMIN_FUNNEL: "/v1/admin/funnel",
   ADMIN_NARRATIVE: "/v1/admin/narrative",
   ADMIN_HEALTH: "/v1/admin/health",
+  ADMIN_USERS: "/v1/admin/users",
+  ADMIN_USER: "/v1/admin/users",
+  ADMIN_AUDIT_LOG: "/v1/admin/audit-log",
 } as const;

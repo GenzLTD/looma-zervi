@@ -437,4 +437,12 @@ export type {
   AdminFunnelResponse,
   AdminNarrativeResponse,
   AdminHealthResponse,
+  AdminUserListItem,
+  AdminUsersResponse,
+  AdminUserConsent,
+  AdminUserOrder,
+  AdminUserDetail,
+  AdminUserUpdatePayload,
+  AdminAuditLog,
+  AdminAuditLogResponse,
 } from "./types/admin";

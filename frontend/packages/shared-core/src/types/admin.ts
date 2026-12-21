@@ -118,3 +118,80 @@ export interface AdminHealthResponse {
     start_time: number | null;
   };
 }
+
+/** GET /v1/admin/users */
+export interface AdminUserListItem {
+  id: string;
+  email: string | null;
+  name: string;
+  tier: string;
+  role: string;
+  is_early_adopter: number | boolean;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminUsersResponse {
+  users: AdminUserListItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+}
+
+/** GET /v1/admin/users/:id */
+export interface AdminUserConsent {
+  scope: string;
+  purpose: string | null;
+  status: string;
+  granted_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface AdminUserOrder {
+  id: string;
+  plan_id: string;
+  tier: string;
+  amount: number;
+  currency: string;
+  status: string;
+  created_at: string;
+  paid_at: string | null;
+}
+
+export interface AdminUserDetail extends AdminUserListItem {
+  counts: {
+    orders: number;
+    consents: number;
+    granted_consents: number;
+  };
+  consents: AdminUserConsent[];
+  orders: AdminUserOrder[];
+}
+
+/** PATCH /v1/admin/users/:id */
+export interface AdminUserUpdatePayload {
+  role?: string;
+  tier?: string;
+}
+
+/** GET /v1/admin/audit-log */
+export interface AdminAuditLog {
+  id: string;
+  actor: string;
+  action: string;
+  resource_type: string;
+  resource_id: string;
+  metadata: Record<string, unknown>;
+  ip: string;
+  user_agent: string;
+  created_at: string;
+}
+
+export interface AdminAuditLogResponse {
+  logs: AdminAuditLog[];
+  count: number;
+  limit: number;
+}

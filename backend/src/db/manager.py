@@ -3586,6 +3586,210 @@ END;
         }
 
     # ============================================
+    # Admin: user management (P1)
+    # ============================================
+
+    ADMIN_ROLES = frozenset({"user", "admin"})
+    ADMIN_TIERS = frozenset({"free", "supporter", "pro", "enterprise"})
+
+    @classmethod
+    def _admin_user_where(cls, q=None, role=None, tier=None, status=None):
+        clauses = ["1=1"]
+        params = []
+        if q:
+            needle = f"%{str(q).strip().lower()}%"
+            clauses.append("(LOWER(COALESCE(email,'')) LIKE ? OR LOWER(COALESCE(name,'')) LIKE ? OR LOWER(id) LIKE ?)")
+            params.extend([needle, needle, needle])
+        if role in cls.ADMIN_ROLES:
+            clauses.append("role = ?")
+            params.append(role)
+        if tier in cls.ADMIN_TIERS:
+            clauses.append("tier = ?")
+            params.append(tier)
+        if status == "active":
+            clauses.append("deleted_at IS NULL")
+        elif status == "deleted":
+            clauses.append("deleted_at IS NOT NULL")
+        return " AND ".join(clauses), params
+
+    def get_admin_users(self, q=None, role=None, tier=None, status=None,
+                        page=1, page_size=50) -> dict:
+        """Admin user list with server-side paging and safe filters."""
+        page = max(1, int(page or 1))
+        page_size = min(100, max(1, int(page_size or 50)))
+        offset = (page - 1) * page_size
+        where, params = self._admin_user_where(q, role, tier, status)
+
+        with self.get_conn() as conn:
+            total = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM users WHERE {where}", params
+            ).fetchone()["cnt"]
+            rows = conn.execute(
+                f"""SELECT id, email, name, tier, role, is_early_adopter,
+                           deleted_at, created_at, updated_at
+                    FROM users WHERE {where}
+                    ORDER BY created_at DESC
+                    LIMIT ? OFFSET ?""",
+                params + [page_size, offset],
+            ).fetchall()
+
+        users = [dict(r) for r in rows]
+        return {
+            "users": users,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": offset + len(users) < total,
+        }
+
+    def get_admin_user_detail(self, user_id: str) -> dict | None:
+        """One user plus bounded operational context; no password hash leaves DB."""
+        with self.get_conn() as conn:
+            row = conn.execute(
+                """SELECT id, email, name, tier, role, is_early_adopter,
+                          deleted_at, created_at, updated_at
+                   FROM users WHERE id = ?""",
+                (user_id,),
+            ).fetchone()
+            if not row:
+                return None
+
+            counts = {
+                "orders": conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM orders WHERE user_id = ?", (user_id,)
+                ).fetchone()["cnt"],
+                "consents": conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM consents WHERE user_id = ?", (user_id,)
+                ).fetchone()["cnt"],
+                "granted_consents": conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM consents WHERE user_id = ? AND status = 'granted'",
+                    (user_id,),
+                ).fetchone()["cnt"],
+            }
+            consents = [dict(r) for r in conn.execute(
+                """SELECT scope, purpose, status, granted_at, revoked_at, created_at
+                   FROM consents WHERE user_id = ?
+                   ORDER BY created_at DESC LIMIT 10""",
+                (user_id,),
+            ).fetchall()]
+            orders = [dict(r) for r in conn.execute(
+                """SELECT id, plan_id, tier, amount, currency, status, created_at, paid_at
+                   FROM orders WHERE user_id = ?
+                   ORDER BY created_at DESC LIMIT 10""",
+                (user_id,),
+            ).fetchall()]
+
+        detail = dict(row)
+        detail["counts"] = counts
+        detail["consents"] = consents
+        detail["orders"] = orders
+        return detail
+
+    def get_admin_user_consents(self, user_id: str, limit=50) -> list[dict]:
+        limit = min(200, max(1, int(limit or 50)))
+        with self.get_conn() as conn:
+            return [dict(r) for r in conn.execute(
+                """SELECT scope, purpose, status, granted_at, revoked_at, created_at
+                   FROM consents WHERE user_id = ?
+                   ORDER BY created_at DESC LIMIT ?""",
+                (user_id, limit),
+            ).fetchall()]
+
+    def get_admin_user_orders(self, user_id: str, limit=50) -> list[dict]:
+        limit = min(200, max(1, int(limit or 50)))
+        with self.get_conn() as conn:
+            return [dict(r) for r in conn.execute(
+                """SELECT id, plan_id, tier, amount, currency, status, created_at, paid_at
+                   FROM orders WHERE user_id = ?
+                   ORDER BY created_at DESC LIMIT ?""",
+                (user_id, limit),
+            ).fetchall()]
+
+    def update_admin_user(self, user_id: str, role: str | None, tier: str | None,
+                          actor: str, ip: str = "", user_agent: str = "") -> dict:
+        """Role/tier-only admin update. Always writes an audit row."""
+        with self.get_conn() as conn:
+            row = conn.execute(
+                "SELECT id, role, tier FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            if not row:
+                return {"error": "not_found"}
+
+            new_role = role if role is not None else row["role"]
+            new_tier = tier if tier is not None else row["tier"]
+            if new_role not in self.ADMIN_ROLES or new_tier not in self.ADMIN_TIERS:
+                return {"error": "invalid_value"}
+
+            before = {"role": row["role"], "tier": row["tier"]}
+            after = {"role": new_role, "tier": new_tier}
+            if before == after:
+                return {"error": "no_change"}
+
+            if row["role"] == "admin" and new_role != "admin":
+                admins = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND deleted_at IS NULL"
+                ).fetchone()["cnt"]
+                if admins <= 1:
+                    return {"error": "last_admin"}
+
+            conn.execute(
+                "UPDATE users SET role = ?, tier = ?, updated_at = datetime('now') WHERE id = ?",
+                (new_role, new_tier, user_id),
+            )
+            conn.execute(
+                """INSERT INTO audit_logs
+                   (id, actor, action, resource_type, resource_id, metadata, ip, user_agent, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
+                (
+                    uuid.uuid4().hex,
+                    actor,
+                    "admin_user_update",
+                    "user",
+                    user_id,
+                    json.dumps({"before": before, "after": after}, ensure_ascii=False),
+                    ip or "",
+                    user_agent or "",
+                ),
+            )
+
+        return {"ok": True, "before": before, "after": after}
+
+    def get_admin_audit_logs(self, action=None, actor=None, resource_type=None,
+                             resource_id=None, limit=50) -> list[dict]:
+        clauses = ["1=1"]
+        params = []
+        for column, value in (
+            ("action", action),
+            ("actor", actor),
+            ("resource_type", resource_type),
+            ("resource_id", resource_id),
+        ):
+            if value:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        limit = min(200, max(1, int(limit or 50)))
+        params.append(limit)
+
+        with self.get_conn() as conn:
+            rows = conn.execute(
+                f"""SELECT id, actor, action, resource_type, resource_id,
+                           metadata, ip, user_agent, created_at
+                    FROM audit_logs WHERE {' AND '.join(clauses)}
+                    ORDER BY created_at DESC LIMIT ?""",
+                params,
+            ).fetchall()
+
+        out = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["metadata"] = json.loads(item.get("metadata") or "{}")
+            except (TypeError, ValueError):
+                item["metadata"] = {}
+            out.append(item)
+        return out
+
+    # ============================================
     # Admin dashboard statistics
     # ============================================
 
