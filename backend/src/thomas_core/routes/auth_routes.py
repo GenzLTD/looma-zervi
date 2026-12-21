@@ -125,11 +125,6 @@ def register():
     if not email or not password:
         return jsonify(error="bad_request", message="email and password required"), 400
 
-    from src.api.admin_console import is_admin_console_request
-
-    if is_admin_console_request():
-        return jsonify(error="forbidden", message="这个站点不开放注册"), 403
-
     if len(password) < 8:
         return jsonify(error="bad_request", message="password must be at least 8 characters"), 400
 
@@ -173,11 +168,6 @@ def login():
 
     if not bcrypt.checkpw(password.encode(), user["password_hash"].encode()):
         return jsonify(error="unauthorized", message="invalid credentials"), 401
-
-    from src.api.admin_console import is_admin_console_request
-
-    if is_admin_console_request() and user.get("role") != "admin":
-        return jsonify(error="forbidden", message="这个站点只对管理员开放"), 403
 
     token = sign_token(user["id"], extra_claims={
         "tier": user.get("tier", "free"),
