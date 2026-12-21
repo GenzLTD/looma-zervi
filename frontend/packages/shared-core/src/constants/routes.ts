@@ -198,4 +198,7 @@ export const API_ROUTES = {
   ADMIN_FAIR: "/v1/admin/fairs",
   ADMIN_APPLICATIONS: "/v1/admin/applications",
   ADMIN_APPLICATION: "/v1/admin/applications",
+  ADMIN_SUPPORT_TICKETS: "/v1/admin/support/tickets",
+  ADMIN_SUPPORT_TICKET: "/v1/admin/support/tickets",
+  ADMIN_SUPPORT_SUMMARY: "/v1/admin/support/summary",
 } as const;

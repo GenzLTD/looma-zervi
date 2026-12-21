@@ -602,6 +602,140 @@ def admin_application_detail(application_id):
     return jsonify(detail)
 
 
+# ── P1: 客服工单台 ──
+
+@admin_bp.route("/admin/support/summary", methods=["GET"])
+@require_auth
+def admin_support_summary():
+    """Queue counters (by status/priority, unassigned, SLA breached)."""
+    err = _require_admin()
+    if err:
+        return err
+    return jsonify(_get_db().get_admin_support_summary())
+
+
+@admin_bp.route("/admin/support/tickets", methods=["GET"])
+@require_auth
+def admin_support_tickets():
+    """Paged ticket queue with server-side filters."""
+    err = _require_admin()
+    if err:
+        return err
+    return jsonify(_get_db().get_admin_support_tickets(
+        q=request.args.get("q"),
+        status=request.args.get("status"),
+        priority=request.args.get("priority"),
+        category=request.args.get("category"),
+        assignee=request.args.get("assignee"),
+        page=_admin_int_arg("page", 1, 1, 100000),
+        page_size=_admin_int_arg("page_size", 50, 1, 100),
+    ))
+
+
+@admin_bp.route("/admin/support/tickets", methods=["POST"])
+@require_auth
+def admin_support_ticket_create():
+    """Create a ticket with its opening message. SLA is derived from priority."""
+    err = _require_admin()
+    if err:
+        return err
+
+    payload = request.get_json(silent=True) or {}
+    result = _get_db().create_admin_support_ticket(
+        subject=payload.get("subject"),
+        body=payload.get("body"),
+        actor=g.user_id,
+        user_id=payload.get("user_id"),
+        category=payload.get("category") or "general",
+        priority=payload.get("priority") or "normal",
+        assignee_id=payload.get("assignee_id"),
+        source=payload.get("source") or "admin",
+        ip=_admin_request_ip(),
+        user_agent=request.headers.get("User-Agent", ""),
+    )
+    error = result.get("error")
+    if error == "invalid_value":
+        return jsonify(error="bad_request", message="subject/body required; invalid category or priority"), 400
+    if error in ("user_not_found", "assignee_not_found"):
+        return jsonify(error=error, message=f"{error}"), 404
+
+    logger.info("admin %s created support ticket %s", g.user_id, result["ticket"]["ticket_no"])
+    return jsonify(result), 201
+
+
+@admin_bp.route("/admin/support/tickets/<ticket_id>", methods=["GET"])
+@require_auth
+def admin_support_ticket_detail(ticket_id):
+    err = _require_admin()
+    if err:
+        return err
+    detail = _get_db().get_admin_support_ticket(ticket_id)
+    if not detail:
+        return jsonify(error="not_found", message="ticket not found"), 404
+    return jsonify(detail)
+
+
+@admin_bp.route("/admin/support/tickets/<ticket_id>", methods=["PATCH"])
+@require_auth
+def admin_support_ticket_update(ticket_id):
+    """Update status/priority/category/assignee; every change is audited."""
+    err = _require_admin()
+    if err:
+        return err
+
+    payload = request.get_json(silent=True) or {}
+    allowed = ("status", "priority", "category", "assignee_id")
+    changes = {k: payload[k] for k in allowed if k in payload}
+    if not changes:
+        return jsonify(error="bad_request", message="no updatable field supplied"), 400
+
+    result = _get_db().update_admin_support_ticket(
+        ticket_id, g.user_id,
+        _admin_request_ip(), request.headers.get("User-Agent", ""),
+        **changes,
+    )
+    error = result.get("error")
+    if error == "not_found":
+        return jsonify(error="not_found", message="ticket not found"), 404
+    if error == "assignee_not_found":
+        return jsonify(error="assignee_not_found", message="assignee user not found"), 404
+    if error == "invalid_value":
+        return jsonify(error="bad_request", message="invalid status/priority/category"), 400
+    if error == "no_change":
+        return jsonify(error="no_change", message="nothing changed"), 400
+
+    logger.info("admin %s updated support ticket %s: %s", g.user_id, ticket_id, changes)
+    return jsonify(result)
+
+
+@admin_bp.route("/admin/support/tickets/<ticket_id>/reply", methods=["POST"])
+@require_auth
+def admin_support_ticket_reply(ticket_id):
+    """Append a reply. is_internal=true is a private note (no SLA response stamp)."""
+    err = _require_admin()
+    if err:
+        return err
+
+    payload = request.get_json(silent=True) or {}
+    body = payload.get("body")
+    if not isinstance(body, str) or not body.strip():
+        return jsonify(error="bad_request", message="body is required"), 400
+
+    result = _get_db().reply_admin_support_ticket(
+        ticket_id, g.user_id, body,
+        is_internal=bool(payload.get("is_internal")),
+        actor=g.user_id,
+        ip=_admin_request_ip(),
+        user_agent=request.headers.get("User-Agent", ""),
+    )
+    if result.get("error") == "not_found":
+        return jsonify(error="not_found", message="ticket not found"), 404
+
+    logger.info("admin %s replied to support ticket %s (internal=%s)",
+                g.user_id, ticket_id, bool(payload.get("is_internal")))
+    return jsonify(result), 201
+
+
 # ── LLM 运维面 (ServBay 风格三件套：依赖卡片 + 模型适配清单 + 24h 仪表) ──
 
 def _require_admin_manual():

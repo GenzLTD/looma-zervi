@@ -255,3 +255,81 @@ export type AdminCompaniesResponse = AdminPagedResponse<AdminCompany> & { compan
 export type AdminJobsResponse = AdminPagedResponse<AdminJob> & { jobs: AdminJob[] };
 export type AdminFairsResponse = AdminPagedResponse<AdminFair> & { fairs: AdminFair[] };
 export type AdminApplicationsResponse = AdminPagedResponse<AdminApplication> & { applications: AdminApplication[] };
+
+/** P1: support ticket desk */
+export interface SupportTicketMessage {
+  id: string;
+  ticket_id: string;
+  author_id: string;
+  author_role: string;
+  author_email: string | null;
+  author_name: string | null;
+  body: string;
+  is_internal: number | boolean;
+  created_at: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  ticket_no: string;
+  user_id: string | null;
+  user_email: string | null;
+  user_name: string | null;
+  subject: string;
+  category: string;
+  priority: string;
+  status: string;
+  assignee_id: string | null;
+  assignee_name: string | null;
+  created_by: string;
+  source: string;
+  sla_due_at: string | null;
+  first_response_at: string | null;
+  resolved_at: string | null;
+  closed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  message_count?: number;
+}
+
+export interface SupportTicketDetail extends SupportTicket {
+  messages: SupportTicketMessage[];
+}
+
+export interface AdminSupportTicketsResponse extends AdminPagedResponse<SupportTicket> {
+  tickets: SupportTicket[];
+}
+
+export interface AdminSupportSummary {
+  by_status: Record<string, number>;
+  by_priority: Record<string, number>;
+  unassigned: number;
+  sla_breached: number;
+}
+
+export interface SupportTicketCreatePayload {
+  subject: string;
+  body: string;
+  user_id?: string | null;
+  category?: string;
+  priority?: string;
+  assignee_id?: string | null;
+  source?: string;
+}
+
+export interface SupportTicketUpdatePayload {
+  status?: string;
+  priority?: string;
+  category?: string;
+  assignee_id?: string | null;
+}
+
+export interface SupportTicketReplyPayload {
+  body: string;
+  is_internal?: boolean;
+}
+
+export interface SupportTicketWriteResponse {
+  ok: boolean;
+  ticket: SupportTicketDetail;
+}

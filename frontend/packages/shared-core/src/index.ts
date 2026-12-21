@@ -454,4 +454,13 @@ export type {
   AdminJobsResponse,
   AdminFairsResponse,
   AdminApplicationsResponse,
+  SupportTicketMessage,
+  SupportTicket,
+  SupportTicketDetail,
+  AdminSupportTicketsResponse,
+  AdminSupportSummary,
+  SupportTicketCreatePayload,
+  SupportTicketUpdatePayload,
+  SupportTicketReplyPayload,
+  SupportTicketWriteResponse,
 } from "./types/admin";

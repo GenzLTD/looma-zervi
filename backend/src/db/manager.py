@@ -25,7 +25,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from src.thomas_core.db.core_db import CoreDB, _dt_now, email_hash
 
@@ -1141,6 +1141,48 @@ CREATE INDEX IF NOT EXISTS idx_match_consensus_initiator
     ON match_consensus(initiator_id, status);
 CREATE INDEX IF NOT EXISTS idx_match_consensus_candidate
     ON match_consensus(candidate_id, status);
+
+-- P1 admin: support ticket desk
+CREATE TABLE IF NOT EXISTS support_tickets (
+    id                TEXT PRIMARY KEY,
+    ticket_no         TEXT UNIQUE NOT NULL,
+    user_id           TEXT,
+    subject           TEXT NOT NULL,
+    category          TEXT NOT NULL DEFAULT 'general',
+    priority          TEXT NOT NULL DEFAULT 'normal',
+    status            TEXT NOT NULL DEFAULT 'open',
+    assignee_id       TEXT,
+    created_by        TEXT NOT NULL,
+    source            TEXT NOT NULL DEFAULT 'admin',
+    sla_due_at        TEXT,
+    first_response_at TEXT,
+    resolved_at       TEXT,
+    closed_at         TEXT,
+    created_at        TEXT DEFAULT (datetime('now')),
+    updated_at        TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_support_tickets_status
+    ON support_tickets(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_support_tickets_user
+    ON support_tickets(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_support_tickets_assignee
+    ON support_tickets(assignee_id, status);
+
+CREATE TABLE IF NOT EXISTS support_ticket_messages (
+    id          TEXT PRIMARY KEY,
+    ticket_id   TEXT NOT NULL,
+    author_id   TEXT NOT NULL,
+    author_role TEXT NOT NULL DEFAULT 'user',
+    body        TEXT NOT NULL,
+    is_internal INTEGER DEFAULT 0,
+    created_at  TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (ticket_id) REFERENCES support_tickets(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_support_ticket_messages_ticket
+    ON support_ticket_messages(ticket_id, created_at);
 
 """
 
@@ -3770,6 +3812,302 @@ END;
                 (application_id,),
             ).fetchone()
         return dict(row) if row else None
+
+    # ============================================
+    # Admin: support ticket desk (P1)
+    # ============================================
+
+    TICKET_STATUSES = frozenset({"open", "pending", "resolved", "closed"})
+    TICKET_PRIORITIES = frozenset({"low", "normal", "high", "urgent"})
+    TICKET_CATEGORIES = frozenset({
+        "general", "account", "billing", "job", "technical", "feedback", "other",
+    })
+    TICKET_SLA_HOURS = {"urgent": 4, "high": 8, "normal": 24, "low": 72}
+
+    @staticmethod
+    def _ticket_no() -> str:
+        return "TK-" + datetime.now().strftime("%Y%m%d") + "-" + uuid.uuid4().hex[:6].upper()
+
+    @staticmethod
+    def _admin_audit(conn, actor: str, action: str, resource_type: str,
+                     resource_id: str, metadata: dict, ip: str = "",
+                     user_agent: str = "") -> None:
+        """Append one admin audit row. Caller owns the transaction."""
+        conn.execute(
+            """INSERT INTO audit_logs
+               (id, actor, action, resource_type, resource_id, metadata, ip, user_agent, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
+            (
+                uuid.uuid4().hex,
+                actor,
+                action,
+                resource_type,
+                resource_id,
+                json.dumps(metadata, ensure_ascii=False),
+                ip or "",
+                user_agent or "",
+            ),
+        )
+
+    _TICKET_JOINS = """FROM support_tickets t
+                        LEFT JOIN users u ON u.id = t.user_id
+                        LEFT JOIN users a ON a.id = t.assignee_id"""
+    _TICKET_COLUMNS = """t.id, t.ticket_no, t.user_id, u.email AS user_email, u.name AS user_name,
+                          t.subject, t.category, t.priority, t.status,
+                          t.assignee_id, a.name AS assignee_name, t.created_by, t.source,
+                          t.sla_due_at, t.first_response_at, t.resolved_at, t.closed_at,
+                          t.created_at, t.updated_at"""
+
+    def get_admin_support_tickets(self, q=None, status=None, priority=None,
+                                  category=None, assignee=None,
+                                  page=1, page_size=50) -> dict:
+        """Paged support queue with server-side filters (read-only)."""
+        clauses = ["1=1"]
+        params: list = []
+        if q:
+            needle = f"%{str(q).strip().lower()}%"
+            clauses.append(
+                "(LOWER(COALESCE(t.ticket_no,'')) LIKE ?"
+                " OR LOWER(COALESCE(t.subject,'')) LIKE ?"
+                " OR LOWER(COALESCE(u.email,'')) LIKE ?)"
+            )
+            params.extend([needle, needle, needle])
+        if status in self.TICKET_STATUSES:
+            clauses.append("t.status = ?")
+            params.append(status)
+        if priority in self.TICKET_PRIORITIES:
+            clauses.append("t.priority = ?")
+            params.append(priority)
+        if category in self.TICKET_CATEGORIES:
+            clauses.append("t.category = ?")
+            params.append(category)
+        if assignee == "unassigned":
+            clauses.append("t.assignee_id IS NULL")
+        elif assignee:
+            clauses.append("t.assignee_id = ?")
+            params.append(assignee)
+        where = " AND ".join(clauses)
+
+        return self._admin_paged(
+            "tickets",
+            f"SELECT COUNT(*) AS cnt {self._TICKET_JOINS} WHERE {where}",
+            f"""SELECT {self._TICKET_COLUMNS}
+                {self._TICKET_JOINS} WHERE {where}
+                ORDER BY CASE t.status
+                           WHEN 'open' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
+                         t.created_at DESC LIMIT ? OFFSET ?""",
+            params, page, page_size,
+        )
+
+    def get_admin_support_ticket(self, ticket_id: str) -> dict | None:
+        """One ticket with its full reply thread (oldest first)."""
+        with self.get_conn() as conn:
+            row = conn.execute(
+                f"""SELECT {self._TICKET_COLUMNS},
+                           (SELECT COUNT(*) FROM support_ticket_messages m
+                            WHERE m.ticket_id = t.id) AS message_count
+                    {self._TICKET_JOINS} WHERE t.id = ?""",
+                (ticket_id,),
+            ).fetchone()
+            if not row:
+                return None
+            messages = [dict(r) for r in conn.execute(
+                """SELECT m.id, m.ticket_id, m.author_id, m.author_role, m.body,
+                          m.is_internal, m.created_at,
+                          u.email AS author_email, u.name AS author_name
+                   FROM support_ticket_messages m
+                   LEFT JOIN users u ON u.id = m.author_id
+                   WHERE m.ticket_id = ?
+                   ORDER BY m.created_at ASC, m.id ASC""",
+                (ticket_id,),
+            ).fetchall()]
+        result = dict(row)
+        result["messages"] = messages
+        return result
+
+    def get_admin_support_summary(self) -> dict:
+        """Queue counters for the ticket desk header."""
+        with self.get_conn() as conn:
+            by_status = {
+                row["status"]: row["cnt"]
+                for row in conn.execute(
+                    "SELECT status, COUNT(*) AS cnt FROM support_tickets GROUP BY status"
+                ).fetchall()
+            }
+            by_priority = {
+                row["priority"]: row["cnt"]
+                for row in conn.execute(
+                    "SELECT priority, COUNT(*) AS cnt FROM support_tickets GROUP BY priority"
+                ).fetchall()
+            }
+            unassigned = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM support_tickets "
+                "WHERE assignee_id IS NULL AND status IN ('open','pending')"
+            ).fetchone()["cnt"]
+            sla_breached = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM support_tickets "
+                "WHERE status IN ('open','pending') AND sla_due_at IS NOT NULL "
+                "AND sla_due_at < datetime('now')"
+            ).fetchone()["cnt"]
+        return {
+            "by_status": by_status,
+            "by_priority": by_priority,
+            "unassigned": unassigned,
+            "sla_breached": sla_breached,
+        }
+
+    def create_admin_support_ticket(self, subject: str, body: str, actor: str,
+                                    user_id: str | None = None,
+                                    category: str = "general",
+                                    priority: str = "normal",
+                                    assignee_id: str | None = None,
+                                    source: str = "admin",
+                                    ip: str = "", user_agent: str = "") -> dict:
+        """Create a ticket + opening message. Audited. SLA is derived from priority."""
+        subject = str(subject or "").strip()
+        body = str(body or "").strip()
+        if not subject or not body:
+            return {"error": "invalid_value"}
+        if category not in self.TICKET_CATEGORIES or priority not in self.TICKET_PRIORITIES:
+            return {"error": "invalid_value"}
+
+        assignee_id = assignee_id or None
+        user_id = user_id or None
+        ticket_id = uuid.uuid4().hex
+        ticket_no = self._ticket_no()
+        due_at = (datetime.now() + timedelta(hours=self.TICKET_SLA_HOURS[priority])).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+
+        with self.get_conn() as conn:
+            if user_id and not conn.execute(
+                "SELECT 1 FROM users WHERE id = ?", (user_id,)
+            ).fetchone():
+                return {"error": "user_not_found"}
+            if assignee_id and not conn.execute(
+                "SELECT 1 FROM users WHERE id = ?", (assignee_id,)
+            ).fetchone():
+                return {"error": "assignee_not_found"}
+
+            conn.execute(
+                """INSERT INTO support_tickets
+                   (id, ticket_no, user_id, subject, category, priority, status,
+                    assignee_id, created_by, source, sla_due_at, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?,
+                           datetime('now'), datetime('now'))""",
+                (ticket_id, ticket_no, user_id, subject, category, priority,
+                 assignee_id, actor, source, due_at),
+            )
+            conn.execute(
+                """INSERT INTO support_ticket_messages
+                   (id, ticket_id, author_id, author_role, body, is_internal, created_at)
+                   VALUES (?, ?, ?, 'admin', ?, 0, datetime('now'))""",
+                (uuid.uuid4().hex, ticket_id, actor, body),
+            )
+            self._admin_audit(
+                conn, actor, "admin_ticket_create", "support_ticket", ticket_id,
+                {"ticket_no": ticket_no, "subject": subject,
+                 "priority": priority, "category": category},
+                ip, user_agent,
+            )
+
+        return {"ok": True, "ticket": self.get_admin_support_ticket(ticket_id)}
+
+    def update_admin_support_ticket(self, ticket_id: str, actor: str,
+                                    ip: str = "", user_agent: str = "",
+                                    **changes) -> dict:
+        """Update status/priority/category/assignee. Audited. Never edits the body."""
+        allowed = {"status", "priority", "category", "assignee_id"}
+        updates = {k: v for k, v in changes.items() if k in allowed and v is not None}
+        if not updates:
+            return {"error": "no_change"}
+
+        if "status" in updates and updates["status"] not in self.TICKET_STATUSES:
+            return {"error": "invalid_value"}
+        if "priority" in updates and updates["priority"] not in self.TICKET_PRIORITIES:
+            return {"error": "invalid_value"}
+        if "category" in updates and updates["category"] not in self.TICKET_CATEGORIES:
+            return {"error": "invalid_value"}
+        if "assignee_id" in updates:
+            updates["assignee_id"] = updates["assignee_id"] or None
+
+        with self.get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM support_tickets WHERE id = ?", (ticket_id,)
+            ).fetchone()
+            if not row:
+                return {"error": "not_found"}
+            if updates.get("assignee_id") and not conn.execute(
+                "SELECT 1 FROM users WHERE id = ?", (updates["assignee_id"],)
+            ).fetchone():
+                return {"error": "assignee_not_found"}
+
+            before = {k: row[k] for k in allowed}
+            sets: list[str] = []
+            params: list = []
+            for key, value in updates.items():
+                if row[key] != value:
+                    sets.append(f"{key} = ?")
+                    params.append(value)
+
+            # Terminal transitions are stamped exactly once.
+            if updates.get("status") == "resolved" and not row["resolved_at"]:
+                sets.append("resolved_at = datetime('now')")
+            if updates.get("status") == "closed" and not row["closed_at"]:
+                sets.append("closed_at = datetime('now')")
+            if not sets:
+                return {"error": "no_change"}
+            sets.append("updated_at = datetime('now')")
+            params.append(ticket_id)
+
+            conn.execute(
+                f"UPDATE support_tickets SET {', '.join(sets)} WHERE id = ?", params
+            )
+            after = {k: updates.get(k, row[k]) for k in allowed}
+            self._admin_audit(
+                conn, actor, "admin_ticket_update", "support_ticket", ticket_id,
+                {"before": before, "after": after}, ip, user_agent,
+            )
+
+        return {"ok": True, "ticket": self.get_admin_support_ticket(ticket_id)}
+
+    def reply_admin_support_ticket(self, ticket_id: str, author_id: str,
+                                   body: str, is_internal: bool = False,
+                                   actor: str | None = None,
+                                   ip: str = "", user_agent: str = "") -> dict:
+        """Append a reply. First public reply stamps first_response_at. Audited."""
+        body = str(body or "").strip()
+        if not body:
+            return {"error": "invalid_value"}
+        actor = actor or author_id
+
+        with self.get_conn() as conn:
+            row = conn.execute(
+                "SELECT id, first_response_at FROM support_tickets WHERE id = ?",
+                (ticket_id,),
+            ).fetchone()
+            if not row:
+                return {"error": "not_found"}
+
+            conn.execute(
+                """INSERT INTO support_ticket_messages
+                   (id, ticket_id, author_id, author_role, body, is_internal, created_at)
+                   VALUES (?, ?, ?, 'admin', ?, ?, datetime('now'))""",
+                (uuid.uuid4().hex, ticket_id, author_id, body, 1 if is_internal else 0),
+            )
+            sets = ["updated_at = datetime('now')"]
+            if not is_internal and not row["first_response_at"]:
+                sets.append("first_response_at = datetime('now')")
+            conn.execute(
+                f"UPDATE support_tickets SET {', '.join(sets)} WHERE id = ?", (ticket_id,)
+            )
+            self._admin_audit(
+                conn, actor, "admin_ticket_reply", "support_ticket", ticket_id,
+                {"is_internal": bool(is_internal), "body_length": len(body)},
+                ip, user_agent,
+            )
+
+        return {"ok": True, "ticket": self.get_admin_support_ticket(ticket_id)}
 
     # ============================================
     # Admin: user management (P1)

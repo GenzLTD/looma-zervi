@@ -8,8 +8,8 @@ import { OperationsPage } from "./pages/OperationsPage";
 import { SystemPage } from "./pages/SystemPage";
 import { UsersPage } from "./pages/UsersPage";
 import { BusinessObjectsPage } from "./pages/BusinessObjectsPage";
+import { SupportTicketsPage } from "./pages/SupportTicketsPage";
 import { AuditLogPage } from "./pages/AuditLogPage";
-import { PlaceholderPage } from "./pages/PlaceholderPage";
 
 function BootScreen() {
   return (
@@ -41,17 +41,7 @@ export default function App() {
           <Route element={<AdminShell />}>
             <Route index element={<OverviewPage />} />
             <Route path="/operations" element={<OperationsPage />} />
-            <Route
-              path="/support"
-              element={
-                <PlaceholderPage
-                  title="客服工单台"
-                  description="P0 先把独立入口搭好；P1 接入工单、用户上下文与处理状态。"
-                  capabilities={["工单队列", "用户上下文", "处理轨迹", "SLA 状态"]}
-                  endpoints={["GET /v1/admin/support/tickets", "POST /v1/admin/support/tickets/:id/reply"]}
-                />
-              }
-            />
+            <Route path="/support" element={<SupportTicketsPage />} />
             <Route path="/users" element={<UsersPage />} />
             <Route path="/business" element={<BusinessObjectsPage />} />
             <Route path="/system" element={<SystemPage />} />

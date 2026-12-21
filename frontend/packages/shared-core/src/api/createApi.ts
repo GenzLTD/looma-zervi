@@ -853,6 +853,50 @@ export function createAdminApi(client: ApiClient) {
       client.get<import("../types/admin").AdminApplication>(
         `${API_ROUTES.ADMIN_APPLICATION}/${encodeURIComponent(id)}`,
       ),
+
+    /** P1: support ticket desk */
+    supportSummary: () =>
+      client.get<import("../types/admin").AdminSupportSummary>(
+        API_ROUTES.ADMIN_SUPPORT_SUMMARY,
+      ),
+    tickets: (params?: {
+      q?: string;
+      status?: string;
+      priority?: string;
+      category?: string;
+      assignee?: string;
+      page?: number;
+      page_size?: number;
+    }) =>
+      client.get<import("../types/admin").AdminSupportTicketsResponse>(
+        API_ROUTES.ADMIN_SUPPORT_TICKETS,
+        params,
+      ),
+    ticket: (id: string) =>
+      client.get<import("../types/admin").SupportTicketDetail>(
+        `${API_ROUTES.ADMIN_SUPPORT_TICKET}/${encodeURIComponent(id)}`,
+      ),
+    createTicket: (payload: import("../types/admin").SupportTicketCreatePayload) =>
+      client.post<import("../types/admin").SupportTicketWriteResponse>(
+        API_ROUTES.ADMIN_SUPPORT_TICKETS,
+        payload,
+      ),
+    updateTicket: (
+      id: string,
+      payload: import("../types/admin").SupportTicketUpdatePayload,
+    ) =>
+      client.patch<import("../types/admin").SupportTicketWriteResponse>(
+        `${API_ROUTES.ADMIN_SUPPORT_TICKET}/${encodeURIComponent(id)}`,
+        payload,
+      ),
+    replyTicket: (
+      id: string,
+      payload: import("../types/admin").SupportTicketReplyPayload,
+    ) =>
+      client.post<import("../types/admin").SupportTicketWriteResponse>(
+        `${API_ROUTES.ADMIN_SUPPORT_TICKET}/${encodeURIComponent(id)}/reply`,
+        payload,
+      ),
   };
 }
 

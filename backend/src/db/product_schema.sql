@@ -928,3 +928,46 @@ CREATE TABLE app_config (
     value      TEXT,                            -- JSON 字符串
     updated_at TEXT
 );
+
+-- ============================================
+-- P1 admin: support ticket desk
+-- 管理端客服工单：队列、状态、SLA、回复轨迹。
+-- 不存支付凭据；用户上下文只关联 user_id，详情接口再按权限展开。
+-- ============================================
+CREATE TABLE support_tickets (
+    id                TEXT PRIMARY KEY,
+    ticket_no         TEXT UNIQUE NOT NULL,
+    user_id           TEXT,
+    subject           TEXT NOT NULL,
+    category          TEXT NOT NULL DEFAULT 'general',
+    priority          TEXT NOT NULL DEFAULT 'normal',
+    status            TEXT NOT NULL DEFAULT 'open',
+    assignee_id       TEXT,
+    created_by        TEXT NOT NULL,
+    source            TEXT NOT NULL DEFAULT 'admin',
+    sla_due_at        TEXT,
+    first_response_at TEXT,
+    resolved_at       TEXT,
+    closed_at         TEXT,
+    created_at        TEXT DEFAULT (datetime('now')),
+    updated_at        TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+CREATE INDEX idx_support_tickets_status ON support_tickets(status, created_at DESC);
+CREATE INDEX idx_support_tickets_user ON support_tickets(user_id, created_at DESC);
+CREATE INDEX idx_support_tickets_assignee ON support_tickets(assignee_id, status);
+
+CREATE TABLE support_ticket_messages (
+    id          TEXT PRIMARY KEY,
+    ticket_id   TEXT NOT NULL,
+    author_id   TEXT NOT NULL,
+    author_role TEXT NOT NULL DEFAULT 'user',
+    body        TEXT NOT NULL,
+    is_internal INTEGER DEFAULT 0,
+    created_at  TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (ticket_id) REFERENCES support_tickets(id)
+);
+
+CREATE INDEX idx_support_ticket_messages_ticket
+    ON support_ticket_messages(ticket_id, created_at);
