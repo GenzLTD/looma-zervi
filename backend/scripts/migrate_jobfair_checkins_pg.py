@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""为 PostgreSQL 生产库补 jobfair_checkins 表（幂等）。
+"""为 PostgreSQL 生产库补/升级 jobfair_checkins 表（幂等）。
 
 本地 SQLite schema 使用 datetime('now')；PG 真源必须使用 timestamptz / now()。
 本脚本只处理这一张表，避免把整份 SQLite product_schema 直接送进 PG。
+
+身份扩展：jobseeker（登录用户，user_id 非空）与 visitor（访客，user_id 为 NULL，
+以 NTAG 短 ID 标识）。因此对已有表做 ADD COLUMN IF NOT EXISTS + DROP NOT NULL，
+保留 user_id 外键（NULL 不触发 FK），幂等且兼容已有签到数据。
 """
 from __future__ import annotations
 
@@ -20,17 +24,40 @@ from migrate_tenants_pg import resolve_conn, run_sql, scalar
 
 MIGRATION_SQL = """
 CREATE TABLE IF NOT EXISTS jobfair_checkins (
-    id            text PRIMARY KEY,
-    user_id       text NOT NULL REFERENCES users(id),
-    event_id      text NOT NULL,
-    intent        text NOT NULL DEFAULT '',
-    checked_in_at timestamptz NOT NULL DEFAULT now()
+    id               text PRIMARY KEY,
+    user_id          text REFERENCES users(id),   -- 可空：visitor 为 NULL
+    identity_type    text NOT NULL DEFAULT 'jobseeker',
+    short_id         text,
+    visitor_relation text,
+    event_id         text NOT NULL,
+    intent           text NOT NULL DEFAULT '',
+    checked_in_at    timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobfair_checkins_user
     ON jobfair_checkins(user_id, checked_in_at DESC);
 
--- 兼容已有 PG 表：对齐到本地 SQLite schema 的约束和 PG 原生默认值。
+-- 兼容已有 PG 表（含真实签到数据）：幂等加列 + 放宽 user_id 约束。
+-- ADD COLUMN IF NOT EXISTS 对已存在的表/列都安全；DROP NOT NULL 保留外键（NULL 不触发 FK）。
+ALTER TABLE jobfair_checkins
+    ADD COLUMN IF NOT EXISTS identity_type text NOT NULL DEFAULT 'jobseeker';
+ALTER TABLE jobfair_checkins
+    ADD COLUMN IF NOT EXISTS short_id text;
+ALTER TABLE jobfair_checkins
+    ADD COLUMN IF NOT EXISTS visitor_relation text;
+ALTER TABLE jobfair_checkins
+    ALTER COLUMN user_id DROP NOT NULL;
+
+-- short_id 索引必须在 ADD COLUMN 之后创建：已有表上 CREATE TABLE IF NOT EXISTS
+-- 会跳过，若索引先于加列执行会报 column "short_id" does not exist。
+CREATE INDEX IF NOT EXISTS idx_jobfair_checkins_short_id
+    ON jobfair_checkins(short_id, event_id);
+
+-- 兼容旧数据：identity_type 为空则填 jobseeker，再收紧非空约束。
+UPDATE jobfair_checkins
+   SET identity_type = 'jobseeker'
+ WHERE identity_type IS NULL;
+
 -- event_id 不自动补值；若已有空值，下面的 SET NOT NULL 会在事务内失败。
 ALTER TABLE jobfair_checkins
     ALTER COLUMN event_id SET NOT NULL;

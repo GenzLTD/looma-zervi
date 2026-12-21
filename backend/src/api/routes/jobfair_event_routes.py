@@ -15,7 +15,9 @@ Endpoints (url_prefix=/v1/jobfair):
   POST /events/<event_id>/fit          会前适配评估（决策层）：
                                        简历/技能画像 vs 本场已登记企业 + 已发布 JD，
                                        回答「值不值得去」，与预约无关
-  POST /check-in                       现场签到。只写 jobfair_checkins，不授予成员
+  POST /check-in                       登录用户签到。写 jobfair_checkins，不授予成员
+  POST /check-in/visitor               访客轻量签到（无鉴权，NTAG 短 ID 标识）
+  POST /passport/bind                  登录用户用短 ID 认领访客签到记录（绑定升级）
 """
 from __future__ import annotations
 
@@ -38,6 +40,9 @@ MEMBER_ROLES = ("organizer", "exhibitor", "jobseeker")
 _LATIN_TOKEN_RE = re.compile(r"[A-Za-z0-9+#._/-]{2,}")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _MAX_RESUME_TEXT = 8000
+# ai-passport NTAG 短 ID：合同为 4-hex（如 a1b2/defc），放宽到 4-32 位字母数字
+# 以兼容未来扩展；不含连字符/空格，避免把 URL 或 token 塞进标识字段。
+_SHORT_ID_RE = re.compile(r"[A-Za-z0-9]{4,32}")
 _TOP_JOBS_LIMIT = 3
 _MATCHED_KEYWORDS_LIMIT = 20
 
@@ -508,8 +513,9 @@ def check_in():
             if dict(event)["status"] == "closed":
                 return jsonify(error="forbidden", message="招聘会已结束"), 403
             conn.execute(
-                """INSERT INTO jobfair_checkins (id, user_id, event_id, intent)
-                   VALUES (?, ?, ?, ?)""",
+                """INSERT INTO jobfair_checkins
+                       (id, user_id, identity_type, event_id, intent)
+                   VALUES (?, ?, 'jobseeker', ?, ?)""",
                 (checkin_id, user_id, event_id, intent),
             )
     except Exception as e:
@@ -520,9 +526,119 @@ def check_in():
     return jsonify(
         checked_in=True,
         checkin_id=checkin_id,
+        identity_type="jobseeker",
         user_id=user_id,
         event_id=event_id,
         intent=intent,
+    )
+
+
+@jobfair_event_bp.route("/check-in/visitor", methods=["POST"])
+def check_in_visitor():
+    """访客轻量签到（无鉴权）。
+
+    面向未预约、无账号的到场者（典型是求职者亲属）。身份载体是 ai-passport
+    NTAG 短 ID（short_id），不另造临时码。只记账，不写入本场成员、不读简历、
+    不返回 token。user_id 为 NULL，identity_type=visitor。
+
+    Body: { "event_id": "...", "short_id": "...", "intent": "...",
+            "visitor_relation": "亲属" }。
+    event_id、short_id 必填；intent、visitor_relation 可选。
+    """
+    data = request.get_json(silent=True) or {}
+    event_id = str(data.get("event_id") or "").strip()
+    short_id = str(data.get("short_id") or "").strip()
+    intent = str(data.get("intent") or "").strip()
+    relation = str(data.get("visitor_relation") or "").strip()
+    if not event_id or not short_id:
+        return jsonify(error="bad_request", message="请指定招聘会和访客短 ID"), 400
+    if not _SHORT_ID_RE.fullmatch(short_id):
+        return jsonify(error="bad_request", message="短 ID 格式不合法"), 400
+
+    checkin_id = str(uuid.uuid4())
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            event = conn.execute(
+                "SELECT id, status FROM jobfair_events WHERE id = ?",
+                (event_id,),
+            ).fetchone()
+            if not event:
+                return jsonify(error="not_found", message="招聘会不存在"), 404
+            if dict(event)["status"] == "closed":
+                return jsonify(error="forbidden", message="招聘会已结束"), 403
+            conn.execute(
+                """INSERT INTO jobfair_checkins
+                       (id, user_id, identity_type, short_id, visitor_relation, event_id, intent)
+                   VALUES (?, NULL, 'visitor', ?, ?, ?, ?)""",
+                (checkin_id, short_id, relation, event_id, intent),
+            )
+    except Exception as e:
+        logger.error("jobfair visitor check-in failed: %s", e)
+        return jsonify(error="db_error", message="签到失败"), 500
+
+    logger.info(
+        "jobfair visitor check-in event=%s short_id=%s checkin=%s",
+        event_id, short_id, checkin_id,
+    )
+    return jsonify(
+        checked_in=True,
+        checkin_id=checkin_id,
+        identity_type="visitor",
+        user_id=None,
+        short_id=short_id,
+        visitor_relation=relation,
+        event_id=event_id,
+        intent=intent,
+    )
+
+
+@jobfair_event_bp.route("/passport/bind", methods=["POST"])
+@require_auth
+def bind_short_id():
+    """把访客签到记录认领到登录账号（合同 bind_short_id 提案）。
+
+    访客后续注册/登录后，用同一个 short_id 调本端点，把该 short_id 在本场的
+    visitor 签到记录回填 user_id。保留 identity_type=visitor 与 short_id，
+    身份轨迹连续、不丢历史。不授予成员、不读简历、不返回 token。
+
+    Body: { "short_id": "...", "event_id": "..." }，两者必填。
+    """
+    data = request.get_json(silent=True) or {}
+    short_id = str(data.get("short_id") or "").strip()
+    event_id = str(data.get("event_id") or "").strip()
+    if not event_id or not short_id:
+        return jsonify(error="bad_request", message="请指定招聘会和短 ID"), 400
+    user_id = str(g.user_id)
+
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            cur = conn.execute(
+                """UPDATE jobfair_checkins
+                      SET user_id = ?
+                    WHERE short_id = ? AND event_id = ? AND identity_type = 'visitor'
+                      AND (user_id IS NULL OR user_id = '')""",
+                (user_id, short_id, event_id),
+            )
+            updated = cur.rowcount
+    except Exception as e:
+        logger.error("jobfair passport bind failed: %s", e)
+        return jsonify(error="db_error", message="绑定失败"), 500
+
+    if updated == 0:
+        return jsonify(
+            error="not_found",
+            message="未找到可认领的访客签到（短 ID 不存在、场次不符或已绑定）",
+        ), 404
+
+    logger.info("jobfair passport bind event=%s short_id=%s user=%s", event_id, short_id, user_id)
+    return jsonify(
+        bound=True,
+        short_id=short_id,
+        event_id=event_id,
+        user_id=user_id,
+        updated=updated,
     )
 
 

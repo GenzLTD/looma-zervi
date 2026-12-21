@@ -902,16 +902,24 @@ CREATE TABLE jobfair_event_companies (
 );
 
 -- 招聘会现场签到。只记账，不写入 jobfair_event_members。
+-- 两种身份：jobseeker（登录用户，user_id 非空）与 visitor（访客，如求职者亲属，
+-- 无账号，user_id 为 NULL，以 NTAG 短 ID 作唯一标识）。user_id 可空但保留 FK
+-- （SQLite/PG 中 NULL 不触发外键），因此访客合法。
 CREATE TABLE jobfair_checkins (
-    id            TEXT PRIMARY KEY,
-    user_id       TEXT NOT NULL,
-    event_id      TEXT,
-    intent        TEXT DEFAULT '',
-    checked_in_at TEXT DEFAULT (datetime('now')),
+    id               TEXT PRIMARY KEY,
+    user_id          TEXT,                              -- 可空：visitor 为 NULL
+    identity_type    TEXT NOT NULL DEFAULT 'jobseeker',  -- jobseeker / visitor
+    short_id         TEXT,                              -- NTAG 短 ID（4-hex），visitor 标识
+    visitor_relation TEXT,                              -- 可选：亲属/朋友/其他
+    event_id         TEXT,
+    intent           TEXT DEFAULT '',
+    checked_in_at    TEXT DEFAULT (datetime('now')),
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 CREATE INDEX idx_jobfair_checkins_user
     ON jobfair_checkins(user_id, checked_in_at DESC);
+CREATE INDEX idx_jobfair_checkins_short_id
+    ON jobfair_checkins(short_id, event_id);
 
 -- ============================================
 -- US1 agc-release-readiness: account_deletions（注销审计）

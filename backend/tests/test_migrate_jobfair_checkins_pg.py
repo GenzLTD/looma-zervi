@@ -35,6 +35,24 @@ def test_pg_migration_aligns_existing_columns():
     assert "ALTER COLUMN checked_in_at SET NOT NULL" in module.MIGRATION_SQL
 
 
+def test_pg_migration_adds_identity_columns():
+    module = _load_script()
+    sql = module.MIGRATION_SQL
+    assert "ADD COLUMN IF NOT EXISTS identity_type text NOT NULL DEFAULT 'jobseeker'" in sql
+    assert "ADD COLUMN IF NOT EXISTS short_id text" in sql
+    assert "ADD COLUMN IF NOT EXISTS visitor_relation text" in sql
+    assert "ALTER COLUMN user_id DROP NOT NULL" in sql
+
+
+def test_pg_migration_creates_short_id_index_after_add_column():
+    """已有旧表会跳过 CREATE TABLE，故 short_id 索引必须在 ADD COLUMN 之后。"""
+    module = _load_script()
+    sql = module.MIGRATION_SQL
+    add_col = sql.index("ADD COLUMN IF NOT EXISTS short_id text")
+    create_idx = sql.index("idx_jobfair_checkins_short_id\n    ON jobfair_checkins(short_id")
+    assert create_idx > add_col, "short_id 索引必须先 ADD COLUMN 再建，否则旧表升级报列不存在"
+
+
 def test_pg_migration_transaction_is_rollback_or_commit():
     module = _load_script()
     assert "ROLLBACK;" in module.build_script(dry_run=True)
