@@ -914,12 +914,23 @@ CREATE TABLE jobfair_checkins (
     event_id         TEXT,
     intent           TEXT DEFAULT '',
     checked_in_at    TEXT DEFAULT (datetime('now')),
+    -- ai-passport 第一层授权桥：短 ID 是关联句柄，绑定会话是服务端锚点。
+    -- 一次性绑定 = 同一 (short_id, event_id) 只允许一个 active 会话；
+    -- 重新绑定把旧会话置 superseded，撤销/活动结束置 revoked。
+    bind_session_id  TEXT,                              -- 绑定会话 UUID；NULL=未绑定
+    bind_status      TEXT,                              -- active / superseded / revoked / NULL
+    bound_at         TEXT,                              -- 首次绑定时间
+    revoked_at       TEXT,                              -- 失效时间（superseded 或 revoked）
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 CREATE INDEX idx_jobfair_checkins_user
     ON jobfair_checkins(user_id, checked_in_at DESC);
 CREATE INDEX idx_jobfair_checkins_short_id
     ON jobfair_checkins(short_id, event_id);
+-- 唯一 active 约束：short_id 为 NULL 的 jobseeker 签到不参与（SQLite/PG 均允许多个 NULL）。
+CREATE UNIQUE INDEX uq_jobfair_checkins_active_bind
+    ON jobfair_checkins(short_id, event_id)
+    WHERE bind_status = 'active';
 
 -- ============================================
 -- US1 agc-release-readiness: account_deletions（注销审计）

@@ -7,6 +7,10 @@
 身份扩展：jobseeker（登录用户，user_id 非空）与 visitor（访客，user_id 为 NULL，
 以 NTAG 短 ID 标识）。因此对已有表做 ADD COLUMN IF NOT EXISTS + DROP NOT NULL，
 保留 user_id 外键（NULL 不触发 FK），幂等且兼容已有签到数据。
+
+授权桥第一层（passport 绑定会话）：追加 bind_session_id / bind_status / bound_at /
+revoked_at 四列 + "同一 (short_id,event_id) 只允许一个 active" 的部分唯一索引。
+新列全部可空，历史签到行 bind_status 为 NULL（既非 active 也非撤销），不触发唯一约束。
 """
 from __future__ import annotations
 
@@ -31,7 +35,12 @@ CREATE TABLE IF NOT EXISTS jobfair_checkins (
     visitor_relation text,
     event_id         text NOT NULL,
     intent           text NOT NULL DEFAULT '',
-    checked_in_at    timestamptz NOT NULL DEFAULT now()
+    checked_in_at    timestamptz NOT NULL DEFAULT now(),
+    -- 授权桥第一层：短 ID 是关联句柄，绑定会话是服务端锚点
+    bind_session_id  text,                              -- 绑定会话 UUID；NULL=未绑定
+    bind_status      text,                              -- active / superseded / revoked / NULL
+    bound_at         timestamptz,
+    revoked_at       timestamptz
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobfair_checkins_user
@@ -75,6 +84,21 @@ UPDATE jobfair_checkins
 ALTER TABLE jobfair_checkins
     ALTER COLUMN checked_in_at SET DEFAULT now(),
     ALTER COLUMN checked_in_at SET NOT NULL;
+
+-- 授权桥第一层：绑定会话四列（幂等加列；新列可空，历史行保持 NULL 不受约束）。
+ALTER TABLE jobfair_checkins
+    ADD COLUMN IF NOT EXISTS bind_session_id text;
+ALTER TABLE jobfair_checkins
+    ADD COLUMN IF NOT EXISTS bind_status text;
+ALTER TABLE jobfair_checkins
+    ADD COLUMN IF NOT EXISTS bound_at timestamptz;
+ALTER TABLE jobfair_checkins
+    ADD COLUMN IF NOT EXISTS revoked_at timestamptz;
+
+-- 唯一 active 同样必须在加列之后创建；历史行 bind_status IS NULL 不进索引。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_jobfair_checkins_active_bind
+    ON jobfair_checkins(short_id, event_id)
+    WHERE bind_status = 'active';
 """
 
 

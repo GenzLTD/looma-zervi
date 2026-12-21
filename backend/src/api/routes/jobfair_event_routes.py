@@ -17,13 +17,21 @@ Endpoints (url_prefix=/v1/jobfair):
                                        回答「值不值得去」，与预约无关
   POST /check-in                       登录用户签到。写 jobfair_checkins，不授予成员
   POST /check-in/visitor               访客轻量签到（无鉴权，NTAG 短 ID 标识）
-  POST /passport/bind                  登录用户用短 ID 认领访客签到记录（绑定升级）
+  POST /passport/bind                  登录用户用短 ID 认领访客签到并建立绑定会话
+  POST /passport/revoke                登录用户撤销自己在某场的 active 绑定会话
+
+授权桥第一层（静态 short_id 只作关联句柄，服务端持有会话状态）：
+  一次性绑定 —— 同一 (short_id, event_id) 只允许一个 active 会话（部分唯一索引）；
+  旧会话失效 —— 换人重绑时旧 active 置 superseded，同人重绑幂等；
+  撤销 —— revoke 端点或活动关闭时 active 置 revoked。
+  JWT 无状态，会话有效性只认这里的 bind_status，不认 token 自带声明。
 """
 from __future__ import annotations
 
 import logging
 import re
 import uuid
+from datetime import datetime, timezone
 
 from flask import Blueprint, current_app, g, jsonify, request
 
@@ -259,6 +267,15 @@ def _set_event_status(event_id: str, status: str):
                 "UPDATE jobfair_events SET status = ? WHERE id = ?",
                 (status, event_id),
             )
+            # 规则3：活动结束，本场所有绑定会话统一失效（授权桥不再放行）。
+            # 只在 close 时撤销；重新 open 不复活旧会话，需重新刷卡绑定。
+            if status == "closed":
+                conn.execute(
+                    """UPDATE jobfair_checkins
+                          SET bind_status = 'revoked', revoked_at = ?
+                        WHERE event_id = ? AND bind_status = 'active'""",
+                    (_utcnow(), event_id),
+                )
     except Exception as e:
         logger.error("jobfair status change failed: %s", e)
         return jsonify(error="db_error", message="招聘会状态更新失败"), 500
@@ -593,15 +610,35 @@ def check_in_visitor():
     )
 
 
+def _utcnow() -> str:
+    """统一时间格式（ISO-8601 UTC），SQLite 文本列与 PG timestamptz 都能存。"""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _active_session(conn, short_id: str, event_id: str):
+    """当前仍有效的绑定会话行；不存在返回 None。"""
+    return conn.execute(
+        """SELECT id, user_id, bind_session_id, bind_status, bound_at
+             FROM jobfair_checkins
+            WHERE short_id = ? AND event_id = ? AND bind_status = 'active'
+            LIMIT 1""",
+        (short_id, event_id),
+    ).fetchone()
+
+
 @jobfair_event_bp.route("/passport/bind", methods=["POST"])
 @require_auth
 def bind_short_id():
-    """把访客签到记录认领到登录账号（合同 bind_short_id 提案）。
+    """用短 ID 认领访客签到并建立绑定会话（授权桥第一层）。
 
-    访客后续注册/登录后，用同一个 short_id 调本端点，把该 short_id 在本场的
-    visitor 签到记录回填 user_id。保留 identity_type=visitor 与 short_id，
-    身份轨迹连续、不丢历史。不授予成员、不读简历、不返回 token。
+    三条规则：
+      1. 一次性绑定：同一 (short_id, event_id) 只允许一个 active 会话，由
+         uq_jobfair_checkins_active_bind 部分唯一索引兜底；
+      2. 旧会话失效：换人重绑时先把旧 active 置 superseded，再建新会话；
+         同一用户重复绑定幂等，直接返回现有会话，不新发、不失效；
+      3. 撤销：见 /passport/revoke 与活动 close。
 
+    只回填 user_id 并写会话状态，不授予成员、不读简历、不返回 token。
     Body: { "short_id": "...", "event_id": "..." }，两者必填。
     """
     data = request.get_json(silent=True) or {}
@@ -609,36 +646,146 @@ def bind_short_id():
     event_id = str(data.get("event_id") or "").strip()
     if not event_id or not short_id:
         return jsonify(error="bad_request", message="请指定招聘会和短 ID"), 400
+    if not _SHORT_ID_RE.fullmatch(short_id):
+        return jsonify(error="bad_request", message="短 ID 格式不合法"), 400
     user_id = str(g.user_id)
 
     try:
         db = _db()
         with db.get_conn() as conn:
-            cur = conn.execute(
+            event = conn.execute(
+                "SELECT id, status FROM jobfair_events WHERE id = ?", (event_id,)
+            ).fetchone()
+            if not event:
+                return jsonify(error="not_found", message="招聘会不存在"), 404
+            if dict(event)["status"] == "closed":
+                return jsonify(error="forbidden", message="招聘会已结束"), 403
+
+            rows = conn.execute(
+                """SELECT id, user_id, bind_status, bind_session_id FROM jobfair_checkins
+                    WHERE short_id = ? AND event_id = ? AND identity_type = 'visitor'""",
+                (short_id, event_id),
+            ).fetchall()
+            if not rows:
+                return jsonify(
+                    error="not_found",
+                    message="未找到可认领的访客签到（短 ID 不存在或场次不符）",
+                ), 404
+
+            active = next((r for r in rows if r["bind_status"] == "active"), None)
+            # 规则2 前半：同人重绑幂等，不新发会话、不让自己的旧 token 失效。
+            if active and (active["user_id"] or "") == user_id:
+                return jsonify(
+                    bound=True,
+                    idempotent=True,
+                    short_id=short_id,
+                    event_id=event_id,
+                    user_id=user_id,
+                    session_id=active["bind_session_id"],
+                    bind_status="active",
+                )
+
+            now = _utcnow()
+            session_id = str(uuid.uuid4())
+            # 规则2 后半：换人重绑——先整体失效旧 active，再认领到新用户。
+            # 部分唯一索引保证并发下也只有一个 active；同事务提交，无中间态。
+            if active:
+                conn.execute(
+                    """UPDATE jobfair_checkins
+                          SET bind_status = 'superseded', revoked_at = ?
+                        WHERE short_id = ? AND event_id = ? AND bind_status = 'active'""",
+                    (now, short_id, event_id),
+                )
+            # 认领所有未绑定的 visitor 行（保留轨迹）。新会话载体必须落在
+            # 尚未认领的行上：换人重绑时旧 active 行的 user_id 得保留作历史。
+            # 若每行都已认领（换人场景只有一条签到行），新插一条签到行承载新
+            # 会话，绝不覆盖旧行 user_id——宣告"卡换人"而非抹掉上一位轨迹。
+            unclaimed = [r for r in rows if not (r["user_id"] or "")]
+            if unclaimed:
+                carrier_id = min(unclaimed, key=lambda r: r["id"])["id"]
+                conn.execute(
+                    """UPDATE jobfair_checkins
+                          SET user_id = ?
+                        WHERE short_id = ? AND event_id = ? AND identity_type = 'visitor'
+                          AND (user_id IS NULL OR user_id = '')""",
+                    (user_id, short_id, event_id),
+                )
+            else:
+                carrier_id = str(uuid.uuid4())
+                conn.execute(
+                    """INSERT INTO jobfair_checkins
+                           (id, user_id, identity_type, short_id, event_id, checked_in_at)
+                       VALUES (?, ?, 'visitor', ?, ?, ?)""",
+                    (carrier_id, user_id, short_id, event_id, now),
+                )
+            conn.execute(
                 """UPDATE jobfair_checkins
-                      SET user_id = ?
-                    WHERE short_id = ? AND event_id = ? AND identity_type = 'visitor'
-                      AND (user_id IS NULL OR user_id = '')""",
-                (user_id, short_id, event_id),
+                      SET user_id = ?, bind_session_id = ?, bind_status = 'active',
+                          bound_at = ?, revoked_at = NULL
+                    WHERE id = ?""",
+                (user_id, session_id, now, carrier_id),
             )
-            updated = cur.rowcount
     except Exception as e:
         logger.error("jobfair passport bind failed: %s", e)
         return jsonify(error="db_error", message="绑定失败"), 500
 
-    if updated == 0:
-        return jsonify(
-            error="not_found",
-            message="未找到可认领的访客签到（短 ID 不存在、场次不符或已绑定）",
-        ), 404
-
-    logger.info("jobfair passport bind event=%s short_id=%s user=%s", event_id, short_id, user_id)
+    logger.info(
+        "jobfair passport bind event=%s short_id=%s user=%s session=%s superseded=%s",
+        event_id, short_id, user_id, session_id, bool(active),
+    )
     return jsonify(
         bound=True,
+        idempotent=False,
         short_id=short_id,
         event_id=event_id,
         user_id=user_id,
-        updated=updated,
+        session_id=session_id,
+        bind_status="active",
+        superseded=bool(active),
+    )
+
+
+@jobfair_event_bp.route("/passport/revoke", methods=["POST"])
+@require_auth
+def revoke_short_id():
+    """撤销本人在某场的 active 绑定会话（规则3）。
+
+    只撤销调用者自己的会话；传 short_id 则精确撤销该短 ID，否则撤销本人在
+    该场全部 active 会话。幂等：无 active 也返回 revoked=True、revoked=0。
+    Body: { "event_id": "...", "short_id": "..."? }，event_id 必填。
+    """
+    data = request.get_json(silent=True) or {}
+    event_id = str(data.get("event_id") or "").strip()
+    short_id = str(data.get("short_id") or "").strip()
+    if not event_id:
+        return jsonify(error="bad_request", message="请指定招聘会"), 400
+    user_id = str(g.user_id)
+
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            sql = (
+                """UPDATE jobfair_checkins
+                      SET bind_status = 'revoked', revoked_at = ?
+                    WHERE event_id = ? AND user_id = ? AND bind_status = 'active'"""
+            )
+            params = [_utcnow(), event_id, user_id]
+            if short_id:
+                sql += " AND short_id = ?"
+                params.append(short_id)
+            cur = conn.execute(sql, params)
+            revoked = cur.rowcount
+    except Exception as e:
+        logger.error("jobfair passport revoke failed: %s", e)
+        return jsonify(error="db_error", message="撤销失败"), 500
+
+    logger.info("jobfair passport revoke event=%s user=%s short_id=%s revoked=%s",
+                event_id, user_id, short_id or "*", revoked)
+    return jsonify(
+        revoked=True,
+        event_id=event_id,
+        short_id=short_id or None,
+        revoked_count=revoked,
     )
 
 

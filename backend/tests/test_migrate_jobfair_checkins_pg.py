@@ -53,6 +53,24 @@ def test_pg_migration_creates_short_id_index_after_add_column():
     assert create_idx > add_col, "short_id 索引必须先 ADD COLUMN 再建，否则旧表升级报列不存在"
 
 
+def test_pg_migration_adds_bind_session_columns():
+    module = _load_script()
+    sql = module.MIGRATION_SQL
+    for col in ("bind_session_id text", "bind_status text", "bound_at timestamptz",
+                "revoked_at timestamptz"):
+        assert f"ADD COLUMN IF NOT EXISTS {col}" in sql
+
+
+def test_pg_migration_creates_active_bind_index_after_add_column():
+    """旧表升级会跳过 CREATE TABLE，唯一 active 索引必须在 bind_status 加列之后。"""
+    module = _load_script()
+    sql = module.MIGRATION_SQL
+    add_col = sql.index("ADD COLUMN IF NOT EXISTS bind_status text")
+    create_idx = sql.index("uq_jobfair_checkins_active_bind\n    ON jobfair_checkins")
+    assert create_idx > add_col, "active 唯一索引必须先加 bind_status 列，否则旧表升级报列不存在"
+    assert "WHERE bind_status = 'active'" in sql
+
+
 def test_pg_migration_transaction_is_rollback_or_commit():
     module = _load_script()
     assert "ROLLBACK;" in module.build_script(dry_run=True)
