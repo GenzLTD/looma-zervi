@@ -195,3 +195,63 @@ export interface AdminAuditLogResponse {
   count: number;
   limit: number;
 }
+
+/** P1: business objects (read-only) */
+export interface AdminCompany {
+  id: string;
+  name: string;
+  booth_no: string | null;
+  industry: string | null;
+  city: string | null;
+  attendance: string | null;
+  job_count: number | null;
+  created_at: string;
+}
+
+export interface AdminJob {
+  id: string;
+  user_id: string;
+  title: string;
+  company: string | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminFair {
+  id: string;
+  name: string;
+  status: string;
+  starts_at: string | null;
+  ends_at: string | null;
+  created_at: string;
+  company_count: number;
+}
+
+export interface AdminApplication {
+  id: string;
+  seeker_user_id: string;
+  seeker_email: string | null;
+  seeker_name: string | null;
+  resume_id: string;
+  job_id: string;
+  job_title: string | null;
+  enterprise_id: string | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  withdrawn_at: string | null;
+}
+
+export interface AdminPagedResponse<T> {
+  items?: T[];
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+}
+
+export type AdminCompaniesResponse = AdminPagedResponse<AdminCompany> & { companies: AdminCompany[] };
+export type AdminJobsResponse = AdminPagedResponse<AdminJob> & { jobs: AdminJob[] };
+export type AdminFairsResponse = AdminPagedResponse<AdminFair> & { fairs: AdminFair[] };
+export type AdminApplicationsResponse = AdminPagedResponse<AdminApplication> & { applications: AdminApplication[] };

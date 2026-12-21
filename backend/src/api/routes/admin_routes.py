@@ -496,6 +496,112 @@ def admin_audit_log():
     return jsonify({"logs": logs, "count": len(logs), "limit": limit})
 
 
+# ── P1: 业务对象管理（只读） ──
+
+@admin_bp.route("/admin/companies", methods=["GET"])
+@require_auth
+def admin_companies():
+    err = _require_admin()
+    if err:
+        return err
+    return jsonify(_get_db().get_admin_companies(
+        q=request.args.get("q"),
+        page=_admin_int_arg("page", 1, 1, 100000),
+        page_size=_admin_int_arg("page_size", 50, 1, 100),
+    ))
+
+
+@admin_bp.route("/admin/companies/<company_id>", methods=["GET"])
+@require_auth
+def admin_company_detail(company_id):
+    err = _require_admin()
+    if err:
+        return err
+    detail = _get_db().get_admin_company(company_id)
+    if not detail:
+        return jsonify(error="not_found", message="company not found"), 404
+    return jsonify(detail)
+
+
+@admin_bp.route("/admin/jobs", methods=["GET"])
+@require_auth
+def admin_jobs():
+    err = _require_admin()
+    if err:
+        return err
+    return jsonify(_get_db().get_admin_jobs(
+        q=request.args.get("q"),
+        status=request.args.get("status"),
+        page=_admin_int_arg("page", 1, 1, 100000),
+        page_size=_admin_int_arg("page_size", 50, 1, 100),
+    ))
+
+
+@admin_bp.route("/admin/jobs/<job_id>", methods=["GET"])
+@require_auth
+def admin_job_detail(job_id):
+    err = _require_admin()
+    if err:
+        return err
+    detail = _get_db().get_admin_job(job_id)
+    if not detail:
+        return jsonify(error="not_found", message="job not found"), 404
+    return jsonify(detail)
+
+
+@admin_bp.route("/admin/fairs", methods=["GET"])
+@require_auth
+def admin_fairs():
+    err = _require_admin()
+    if err:
+        return err
+    return jsonify(_get_db().get_admin_fairs(
+        q=request.args.get("q"),
+        status=request.args.get("status"),
+        page=_admin_int_arg("page", 1, 1, 100000),
+        page_size=_admin_int_arg("page_size", 50, 1, 100),
+    ))
+
+
+@admin_bp.route("/admin/fairs/<fair_id>", methods=["GET"])
+@require_auth
+def admin_fair_detail(fair_id):
+    err = _require_admin()
+    if err:
+        return err
+    detail = _get_db().get_admin_fair(fair_id)
+    if not detail:
+        return jsonify(error="not_found", message="fair not found"), 404
+    return jsonify(detail)
+
+
+@admin_bp.route("/admin/applications", methods=["GET"])
+@require_auth
+def admin_applications():
+    err = _require_admin()
+    if err:
+        return err
+    return jsonify(_get_db().get_admin_applications(
+        q=request.args.get("q"),
+        status=request.args.get("status"),
+        job_id=request.args.get("job_id"),
+        page=_admin_int_arg("page", 1, 1, 100000),
+        page_size=_admin_int_arg("page_size", 50, 1, 100),
+    ))
+
+
+@admin_bp.route("/admin/applications/<application_id>", methods=["GET"])
+@require_auth
+def admin_application_detail(application_id):
+    err = _require_admin()
+    if err:
+        return err
+    detail = _get_db().get_admin_application(application_id)
+    if not detail:
+        return jsonify(error="not_found", message="application not found"), 404
+    return jsonify(detail)
+
+
 # ── LLM 运维面 (ServBay 风格三件套：依赖卡片 + 模型适配清单 + 24h 仪表) ──
 
 def _require_admin_manual():

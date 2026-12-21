@@ -3586,6 +3586,192 @@ END;
         }
 
     # ============================================
+    # Admin: business objects (P1, read-only)
+    # ============================================
+
+    def _admin_paged(self, key: str, count_sql: str, rows_sql: str,
+                     params: list, page=1, page_size=50) -> dict:
+        page = max(1, int(page or 1))
+        page_size = min(100, max(1, int(page_size or 50)))
+        offset = (page - 1) * page_size
+        with self.get_conn() as conn:
+            total = conn.execute(count_sql, params).fetchone()["cnt"]
+            rows = conn.execute(
+                rows_sql, params + [page_size, offset]
+            ).fetchall()
+        items = [dict(r) for r in rows]
+        return {
+            key: items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": offset + len(items) < total,
+        }
+
+    def get_admin_companies(self, q=None, page=1, page_size=50) -> dict:
+        clauses = ["1=1"]
+        params = []
+        if q:
+            needle = f"%{str(q).strip().lower()}%"
+            clauses.append(
+                "(LOWER(COALESCE(name,'')) LIKE ? OR LOWER(COALESCE(industry,'')) LIKE ?"
+                " OR LOWER(COALESCE(city,'')) LIKE ?)"
+            )
+            params.extend([needle, needle, needle])
+        where = " AND ".join(clauses)
+        return self._admin_paged(
+            "companies",
+            f"SELECT COUNT(*) AS cnt FROM companies WHERE {where}",
+            f"""SELECT id, name, booth_no, industry, city, attendance, job_count, created_at
+                FROM companies WHERE {where}
+                ORDER BY created_at DESC, name ASC LIMIT ? OFFSET ?""",
+            params, page, page_size,
+        )
+
+    def get_admin_company(self, company_id: str) -> dict | None:
+        with self.get_conn() as conn:
+            row = conn.execute(
+                """SELECT id, name, booth_no, industry, city, attendance, job_count, created_at
+                   FROM companies WHERE id = ?""",
+                (company_id,),
+            ).fetchone()
+            if not row:
+                return None
+            jobs = [dict(r) for r in conn.execute(
+                """SELECT id, title, status, created_at FROM job_posts
+                   WHERE company = ? ORDER BY created_at DESC LIMIT 20""",
+                (row["name"],),
+            ).fetchall()]
+        result = dict(row)
+        result["jobs"] = jobs
+        return result
+
+    def get_admin_jobs(self, q=None, status=None, page=1, page_size=50) -> dict:
+        clauses = ["1=1"]
+        params = []
+        if q:
+            needle = f"%{str(q).strip().lower()}%"
+            clauses.append("(LOWER(COALESCE(title,'')) LIKE ? OR LOWER(COALESCE(company,'')) LIKE ?)")
+            params.extend([needle, needle])
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = " AND ".join(clauses)
+        return self._admin_paged(
+            "jobs",
+            f"SELECT COUNT(*) AS cnt FROM job_posts WHERE {where}",
+            f"""SELECT id, user_id, title, company, status, created_at, updated_at
+                FROM job_posts WHERE {where}
+                ORDER BY created_at DESC LIMIT ? OFFSET ?""",
+            params, page, page_size,
+        )
+
+    def get_admin_job(self, job_id: str) -> dict | None:
+        with self.get_conn() as conn:
+            row = conn.execute(
+                """SELECT id, user_id, title, company, description, requirements,
+                          status, created_at, updated_at
+                   FROM job_posts WHERE id = ?""",
+                (job_id,),
+            ).fetchone()
+            if not row:
+                return None
+            applications = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM applications WHERE job_id = ?", (job_id,)
+            ).fetchone()["cnt"]
+        result = dict(row)
+        result["application_count"] = applications
+        return result
+
+    def get_admin_fairs(self, q=None, status=None, page=1, page_size=50) -> dict:
+        clauses = ["1=1"]
+        params = []
+        if q:
+            clauses.append("LOWER(COALESCE(name,'')) LIKE ?")
+            params.append(f"%{str(q).strip().lower()}%")
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = " AND ".join(clauses)
+        return self._admin_paged(
+            "fairs",
+            f"SELECT COUNT(*) AS cnt FROM jobfair_events WHERE {where}",
+            f"""SELECT e.id, e.name, e.status, e.starts_at, e.ends_at, e.created_at,
+                       (SELECT COUNT(*) FROM jobfair_event_companies c
+                        WHERE c.event_id = e.id) AS company_count
+                FROM jobfair_events e WHERE {where}
+                ORDER BY e.created_at DESC LIMIT ? OFFSET ?""",
+            params, page, page_size,
+        )
+
+    def get_admin_fair(self, fair_id: str) -> dict | None:
+        with self.get_conn() as conn:
+            row = conn.execute(
+                """SELECT id, name, status, starts_at, ends_at, created_at
+                   FROM jobfair_events WHERE id = ?""",
+                (fair_id,),
+            ).fetchone()
+            if not row:
+                return None
+            companies = [dict(r) for r in conn.execute(
+                """SELECT c.id, c.name, c.industry, c.city, c.booth_no, c.attendance
+                   FROM jobfair_event_companies ec
+                   JOIN companies c ON c.id = ec.company_id
+                   WHERE ec.event_id = ?
+                   ORDER BY c.name ASC""",
+                (fair_id,),
+            ).fetchall()]
+        result = dict(row)
+        result["companies"] = companies
+        return result
+
+    def get_admin_applications(self, q=None, status=None, job_id=None,
+                               page=1, page_size=50) -> dict:
+        clauses = ["1=1"]
+        params = []
+        if q:
+            needle = f"%{str(q).strip().lower()}%"
+            clauses.append(
+                "(LOWER(COALESCE(u.email,'')) LIKE ? OR LOWER(COALESCE(u.name,'')) LIKE ?"
+                " OR LOWER(COALESCE(a.job_id,'')) LIKE ?)"
+            )
+            params.extend([needle, needle, needle])
+        if status:
+            clauses.append("a.status = ?")
+            params.append(status)
+        if job_id:
+            clauses.append("a.job_id = ?")
+            params.append(job_id)
+        where = " AND ".join(clauses)
+        joins = """FROM applications a
+                   LEFT JOIN users u ON u.id = a.seeker_user_id
+                   LEFT JOIN job_posts j ON j.id = a.job_id"""
+        return self._admin_paged(
+            "applications",
+            f"SELECT COUNT(*) AS cnt {joins} WHERE {where}",
+            f"""SELECT a.id, a.seeker_user_id, u.email AS seeker_email, u.name AS seeker_name,
+                       a.resume_id, a.job_id, j.title AS job_title,
+                       a.enterprise_id, a.status, a.created_at, a.updated_at, a.withdrawn_at
+                {joins} WHERE {where}
+                ORDER BY a.created_at DESC LIMIT ? OFFSET ?""",
+            params, page, page_size,
+        )
+
+    def get_admin_application(self, application_id: str) -> dict | None:
+        with self.get_conn() as conn:
+            row = conn.execute(
+                """SELECT a.id, a.seeker_user_id, u.email AS seeker_email, u.name AS seeker_name,
+                          a.resume_id, a.job_id, j.title AS job_title,
+                          a.enterprise_id, a.status, a.created_at, a.updated_at, a.withdrawn_at
+                   FROM applications a
+                   LEFT JOIN users u ON u.id = a.seeker_user_id
+                   LEFT JOIN job_posts j ON j.id = a.job_id
+                   WHERE a.id = ?""",
+                (application_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    # ============================================
     # Admin: user management (P1)
     # ============================================
 

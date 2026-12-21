@@ -809,6 +809,50 @@ export function createAdminApi(client: ApiClient) {
         API_ROUTES.ADMIN_AUDIT_LOG,
         params,
       ),
+
+    /** P1: business objects — read-only */
+    companies: (params?: { q?: string; page?: number; page_size?: number }) =>
+      client.get<import("../types/admin").AdminCompaniesResponse>(
+        API_ROUTES.ADMIN_COMPANIES,
+        params,
+      ),
+    company: (id: string) =>
+      client.get<import("../types/admin").AdminCompany>(
+        `${API_ROUTES.ADMIN_COMPANY}/${encodeURIComponent(id)}`,
+      ),
+    jobs: (params?: { q?: string; status?: string; page?: number; page_size?: number }) =>
+      client.get<import("../types/admin").AdminJobsResponse>(
+        API_ROUTES.ADMIN_JOBS,
+        params,
+      ),
+    job: (id: string) =>
+      client.get<import("../types/admin").AdminJob>(
+        `${API_ROUTES.ADMIN_JOB}/${encodeURIComponent(id)}`,
+      ),
+    fairs: (params?: { q?: string; status?: string; page?: number; page_size?: number }) =>
+      client.get<import("../types/admin").AdminFairsResponse>(
+        API_ROUTES.ADMIN_FAIRS,
+        params,
+      ),
+    fair: (id: string) =>
+      client.get<import("../types/admin").AdminFair>(
+        `${API_ROUTES.ADMIN_FAIR}/${encodeURIComponent(id)}`,
+      ),
+    applications: (params?: {
+      q?: string;
+      status?: string;
+      job_id?: string;
+      page?: number;
+      page_size?: number;
+    }) =>
+      client.get<import("../types/admin").AdminApplicationsResponse>(
+        API_ROUTES.ADMIN_APPLICATIONS,
+        params,
+      ),
+    application: (id: string) =>
+      client.get<import("../types/admin").AdminApplication>(
+        `${API_ROUTES.ADMIN_APPLICATION}/${encodeURIComponent(id)}`,
+      ),
   };
 }
 

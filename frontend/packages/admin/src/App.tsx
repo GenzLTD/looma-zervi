@@ -7,6 +7,7 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { OperationsPage } from "./pages/OperationsPage";
 import { SystemPage } from "./pages/SystemPage";
 import { UsersPage } from "./pages/UsersPage";
+import { BusinessObjectsPage } from "./pages/BusinessObjectsPage";
 import { AuditLogPage } from "./pages/AuditLogPage";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
 
@@ -52,17 +53,7 @@ export default function App() {
               }
             />
             <Route path="/users" element={<UsersPage />} />
-            <Route
-              path="/business"
-              element={
-                <PlaceholderPage
-                  title="业务对象管理"
-                  description="P0 显示现有统计口径；P1 接入企业、职位、招聘会、投递与报告的运营管理。"
-                  capabilities={["企业", "职位", "招聘会", "投递/报告"]}
-                  endpoints={["GET /v1/admin/companies", "GET /v1/admin/jobs", "GET /v1/admin/fairs"]}
-                />
-              }
-            />
+            <Route path="/business" element={<BusinessObjectsPage />} />
             <Route path="/system" element={<SystemPage />} />
             <Route path="/audit" element={<AuditLogPage />} />
           </Route>

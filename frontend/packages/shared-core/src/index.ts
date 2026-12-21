@@ -445,4 +445,13 @@ export type {
   AdminUserUpdatePayload,
   AdminAuditLog,
   AdminAuditLogResponse,
+  AdminCompany,
+  AdminJob,
+  AdminFair,
+  AdminApplication,
+  AdminPagedResponse,
+  AdminCompaniesResponse,
+  AdminJobsResponse,
+  AdminFairsResponse,
+  AdminApplicationsResponse,
 } from "./types/admin";

@@ -190,4 +190,12 @@ export const API_ROUTES = {
   ADMIN_USERS: "/v1/admin/users",
   ADMIN_USER: "/v1/admin/users",
   ADMIN_AUDIT_LOG: "/v1/admin/audit-log",
+  ADMIN_COMPANIES: "/v1/admin/companies",
+  ADMIN_COMPANY: "/v1/admin/companies",
+  ADMIN_JOBS: "/v1/admin/jobs",
+  ADMIN_JOB: "/v1/admin/jobs",
+  ADMIN_FAIRS: "/v1/admin/fairs",
+  ADMIN_FAIR: "/v1/admin/fairs",
+  ADMIN_APPLICATIONS: "/v1/admin/applications",
+  ADMIN_APPLICATION: "/v1/admin/applications",
 } as const;
