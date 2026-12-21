@@ -19,7 +19,8 @@ CORE = {"users", "user_identities", "consents", "audit_logs",
 # 历史：b3c5374 时 core14 + product50 = 64；此后合法新增
 # 6520ff2 jobfair 8 张 + b04f51c 场景 3 张 + def1ad5 derived_profiles 1 张
 # c7c9833 US1 注销审计 account_deletions + US3 远程开关 app_config 共 2 张
-# → 当前 core14 + product64 = 78 张。缺表/多表都会在此门禁暴露。
+# 2026-12-21 管理台工单 support_tickets + support_ticket_messages 共 2 张
+# → 当前 core14 + product66 = 80 张。缺表/多表都会在此门禁暴露。
 PRODUCT = {
     "account_deletions", "app_config",
     "act1_sessions", "applications", "appointment_records", "appointment_sessions",
@@ -35,8 +36,9 @@ PRODUCT = {
     "navigator_memories", "online_resumes", "orders", "poems", "product_events",
     "query_logs", "quiz_sessions", "quota_records", "report_sharing",
     "sales_inquiries", "service_records", "share_codes", "sms_code_sessions",
-    "spread_bonus_grants", "subscriptions", "timeline_events", "trust_attestations",
-    "trust_memories", "usage_logs", "value_imprints", "verification_audit_log",
+    "spread_bonus_grants", "subscriptions", "support_ticket_messages", "support_tickets",
+    "timeline_events", "trust_attestations", "trust_memories", "usage_logs",
+    "value_imprints", "verification_audit_log",
 }
 EXPECT_TABLES = len(CORE) + len(PRODUCT)
 
