@@ -3920,7 +3920,7 @@ END;
                    FROM support_ticket_messages m
                    LEFT JOIN users u ON u.id = m.author_id
                    WHERE m.ticket_id = ?
-                   ORDER BY m.created_at ASC, m.id ASC""",
+                   ORDER BY m.created_at ASC, m.rowid ASC""",
                 (ticket_id,),
             ).fetchall()]
         result = dict(row)
