@@ -219,7 +219,7 @@ class TestEdgeCases:
         """Upgraded user cannot downgrade via new payment."""
         token, user = _register(client, "down@test.com")
         db = client.application._db
-        db.update_user_tier(user["id"], "pro")
+        db.grant_tier_subscription(user["id"], "pro", "test-setup", "2099-01-01T00:00:00")
 
         resp = client.post(
             "/v1/payment/wechat/order",
@@ -233,7 +233,7 @@ class TestEdgeCases:
         """Cannot place order for current tier."""
         token, user = _register(client, "same@test.com")
         db = client.application._db
-        db.update_user_tier(user["id"], "supporter")
+        db.grant_tier_subscription(user["id"], "supporter", "test-setup", "2099-01-01T00:00:00")
 
         resp = client.post(
             "/v1/payment/wechat/order",

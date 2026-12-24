@@ -1655,13 +1655,6 @@ END;
     # ============================================
     # Multi-identity management (overseas: Google/Apple/email)
     # ============================================
-    def update_user_tier(self, user_id: str, tier: str):
-        with self.get_conn() as conn:
-            conn.execute(
-                "UPDATE users SET tier = ?, updated_at = datetime('now') WHERE id = ?",
-                (tier, user_id)
-            )
-
     # tier 序，与 PG 的 tier_rank() 及 zervi-rust auth.rs 的层级保持一致
     #   未知 tier → -99，永不取胜，避免脏字符串意外提权
     TIER_RANK = {
@@ -1678,39 +1671,48 @@ END;
         仲裁在 PG 的 `recompute_user_tier()` + `v_active_entitlements` 视图里完成。
         本方法保留为同语义的本地兜底。
         """
+        with self.get_conn() as conn:
+            return self._recompute_user_tier_in_conn(conn, user_id)
+
+    def _recompute_user_tier_in_conn(self, conn, user_id: str) -> str:
+        """Same arbitration as recompute_user_tier, but on a caller-owned conn.
+
+        Lets a writer (e.g. invite redemption) upsert a subscription row and
+        recompute the tier in ONE transaction — no nested get_conn(), no window
+        where another request can observe a half-applied grant.
+        """
         now = _dt_now()
         best = "free"
         best_rank = self.TIER_RANK["free"]
 
-        with self.get_conn() as conn:
-            rows = conn.execute(
-                """SELECT tier, expires_at FROM subscriptions
-                    WHERE user_id = ? AND lower(coalesce(status, 'active')) = 'active'""",
-                (user_id,),
-            ).fetchall()
+        rows = conn.execute(
+            """SELECT tier, expires_at FROM subscriptions
+                WHERE user_id = ? AND lower(coalesce(status, 'active')) = 'active'""",
+            (user_id,),
+        ).fetchall()
 
-            for r in rows:
-                raw = r["expires_at"]
-                if not raw:
-                    continue
-                try:
-                    exp = datetime.fromisoformat(str(raw))
-                except (ValueError, TypeError):
-                    continue                      # 不可解析 ⇒ 视为无效期限
-                if exp.tzinfo is not None and now.tzinfo is None:
-                    exp = exp.replace(tzinfo=None)
-                if exp <= now:
-                    continue                      # 已过期，不贡献权益
+        for r in rows:
+            raw = r["expires_at"]
+            if not raw:
+                continue
+            try:
+                exp = datetime.fromisoformat(str(raw))
+            except (ValueError, TypeError):
+                continue                          # 不可解析 ⇒ 视为无效期限
+            if exp.tzinfo is not None and now.tzinfo is None:
+                exp = exp.replace(tzinfo=None)
+            if exp <= now:
+                continue                          # 已过期，不贡献权益
 
-                t = str(r["tier"] or "free").lower()
-                rank = self.TIER_RANK.get(t, -99)  # 未知 tier 永不取胜
-                if rank > best_rank:
-                    best, best_rank = t, rank
+            t = str(r["tier"] or "free").lower()
+            rank = self.TIER_RANK.get(t, -99)      # 未知 tier 永不取胜
+            if rank > best_rank:
+                best, best_rank = t, rank
 
-            conn.execute(
-                "UPDATE users SET tier = ?, updated_at = datetime('now') WHERE id = ?",
-                (best, user_id),
-            )
+        conn.execute(
+            "UPDATE users SET tier = ?, updated_at = datetime('now') WHERE id = ?",
+            (best, user_id),
+        )
         return best
 
     # ============================================
@@ -4895,6 +4897,30 @@ END;
             ).fetchone()
         return dict(row)
 
+    def grant_tier_subscription(self, user_id: str, tier: str, plan_id: str,
+                                expires_at: str) -> str:
+        """写订阅行 + 账本重算，单事务完成（供邀请码等非支付发档路径使用）。
+
+        取代裸写 `UPDATE users SET tier`：任何档位授予都必须先落订阅行，
+        再由账本按所有未过期订阅仲裁，避免把其他轨仍有效的权益抹掉。
+        """
+        sub_id = str(uuid.uuid4())
+        now = _dt_now().isoformat()
+        with self.get_conn() as conn:
+            conn.execute(
+                """INSERT INTO subscriptions (id, user_id, tier, plan_id,
+                   status, started_at, expires_at, auto_renew)
+                   VALUES (?, ?, ?, ?, 'active', ?, ?, 0)
+                   ON CONFLICT(user_id) DO UPDATE SET
+                     tier = excluded.tier,
+                     plan_id = excluded.plan_id,
+                     status = 'active',
+                     expires_at = excluded.expires_at,
+                     updated_at = datetime('now')""",
+                (sub_id, user_id, tier, plan_id, now, expires_at),
+            )
+            return self._recompute_user_tier_in_conn(conn, user_id)
+
     def get_subscription(self, user_id: str) -> dict | None:
         with self.get_conn() as conn:
             row = conn.execute(
@@ -4913,19 +4939,21 @@ END;
         return cur.rowcount > 0
 
     def expire_subscription(self, user_id: str) -> bool:
-        """Mark subscription as expired and downgrade user to free."""
+        """Mark subscription expired, then let the ledger recompute the tier.
+
+        Never hard-code tier='free' here: another track's subscription may still
+        be active (issue #33 acceptance ③). The recompute decides the outcome.
+        """
         with self.get_conn() as conn:
             cur = conn.execute(
                 """UPDATE subscriptions SET status = 'expired',
                    updated_at = datetime('now') WHERE user_id = ?""",
                 (user_id,),
             )
-            if cur.rowcount > 0:
-                conn.execute(
-                    "UPDATE users SET tier = 'free', updated_at = datetime('now') WHERE id = ?",
-                    (user_id,),
-                )
-        return cur.rowcount > 0
+            changed = cur.rowcount > 0
+            if changed:
+                self._recompute_user_tier_in_conn(conn, user_id)
+        return changed
 
     # ============================================
     # Timeline: career time-series events

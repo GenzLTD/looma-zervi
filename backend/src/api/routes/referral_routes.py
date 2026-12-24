@@ -192,15 +192,21 @@ def use_code():
                     (g.user_id, code),
                 )
                 conn.execute(
-                    "UPDATE users SET tier = ?, updated_at = datetime('now') WHERE id = ?",
-                    (tier_grant, g.user_id),
-                )
-                tier_updated = True
-                conn.execute(
                     """INSERT OR IGNORE INTO invite_redemptions (id, code, used_by)
                        VALUES (?, ?, ?)""",
                     (str(uuid.uuid4()), code, g.user_id),
                 )
+                tier_updated = True
+
+        if tier_updated:
+            # 账本规则：任何档位授予都必须先落订阅行，再由账本按所有未过期
+            # 订阅仲裁。禁止裸写 users.tier（issue #33），否则付费邀请码会
+            # 把用户在其他轨仍有效的权益连带抹掉。
+            from datetime import datetime, timedelta
+            grant_expires = (datetime.now() + timedelta(days=30)).isoformat()
+            db.grant_tier_subscription(
+                g.user_id, tier_grant, f"invite:{code}", grant_expires,
+            )
 
         if (invite.get("tier_grant") or "free") == "free":
             db.redeem_growth_code(code, g.user_id)
