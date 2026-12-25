@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { createAdminApi, type AdminStatsResponse, type AdminFunnelResponse, type AdminNarrativeResponse, type AdminHealthResponse } from "@looma/shared-core";
 import { createSaasApiClient } from "../../api/saasApiClient";
+import PoetryThemePanel from "./PoetryThemePanel";
 
 // ── helpers ──
 
@@ -340,6 +341,9 @@ export default function AdminDashboard() {
           </div>
         </Card>
       </div>
+
+      {/* ── Row 2.5: Poetry theme repair + campaign ── */}
+      <PoetryThemePanel />
 
       {/* ── Row 3: DAU trend ── */}
       {stats?.activity.dau_trend && stats.activity.dau_trend.length > 0 && (

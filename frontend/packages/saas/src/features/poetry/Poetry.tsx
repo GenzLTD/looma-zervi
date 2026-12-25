@@ -51,7 +51,88 @@ interface PoetryStats {
   themes: { name: string; count: number }[];
 }
 
-type ViewMode = "browse" | "search" | "discover";
+interface ThemeCount {
+  name: string;
+  count: number;
+}
+
+interface CampaignProgress {
+  total: number;
+  themed: number;
+  missing: number;
+  pending_suggestions: number;
+  approved_suggestions: number;
+  rejected_suggestions: number;
+  contributors: number;
+}
+
+interface ThemeCampaign {
+  enabled: boolean;
+  configured: boolean;
+  title: string;
+  subtitle: string;
+  ends_at: string;
+  updated_at: string;
+  progress: CampaignProgress;
+  themes: ThemeCount[];
+}
+
+interface CampaignPoem {
+  id: number;
+  title: string;
+  author: string;
+  dynasty: string;
+  theme: string;
+  content: string;
+}
+
+interface CampaignSuggestion {
+  id: number;
+  theme: string;
+  note: string;
+  status: string;
+  created_at: string;
+  reviewed_at: string | null;
+}
+
+interface CampaignNextResponse {
+  poem: CampaignPoem | null;
+  completed: boolean;
+  my_suggestion: CampaignSuggestion | null;
+}
+
+interface MyThemeSuggestion {
+  id: number;
+  poem_id: number;
+  theme: string;
+  note: string | null;
+  status: string;
+  created_at: string;
+  reviewed_at: string | null;
+  poem_title: string;
+  poem_author: string;
+  poem_dynasty: string;
+}
+
+type ViewMode = "browse" | "search" | "discover" | "theme";
+
+const MODE_LABELS: Record<ViewMode, string> = {
+  browse: "浏览",
+  search: "搜索",
+  discover: "发现",
+  theme: "补主题",
+};
+
+const SUGGESTION_STATUS_LABELS: Record<string, string> = {
+  pending: "待审核",
+  approved: "已通过",
+  rejected: "已驳回",
+};
+
+function apiErrMsg(e: unknown, fallback: string): string {
+  const err = e as { message?: string; body?: { message?: string } };
+  return err?.body?.message || err?.message || fallback;
+}
 
 export default function Poetry() {
   // Core state
@@ -75,18 +156,132 @@ export default function Poetry() {
   // Loading states
   const [loading, setLoading] = useState(false);
 
+  // 「补主题」活动
+  const [campaign, setCampaign] = useState<ThemeCampaign | null>(null);
+  const [campaignPoem, setCampaignPoem] = useState<CampaignPoem | null>(null);
+  const [campaignCompleted, setCampaignCompleted] = useState(false);
+  const [campaignLoading, setCampaignLoading] = useState(false);
+  const [campaignSubmitting, setCampaignSubmitting] = useState(false);
+  const [campaignTheme, setCampaignTheme] = useState("");
+  const [campaignNote, setCampaignNote] = useState("");
+  const [campaignError, setCampaignError] = useState<string | null>(null);
+  const [campaignNotice, setCampaignNotice] = useState<string | null>(null);
+  const [mySuggestions, setMySuggestions] = useState<MyThemeSuggestion[] | null>(null);
+  const [showMine, setShowMine] = useState(false);
+
   const api = useCallback(
     () => createSaasApiClient(),
     [],
   );
 
-  // Load stats on mount
+  const refreshCampaign = useCallback(async () => {
+    try {
+      const c = await api().get<ThemeCampaign>("/v1/poetry/theme-campaign");
+      setCampaign(c);
+      return c;
+    } catch {
+      return null;
+    }
+  }, [api]);
+
+  // Load stats + campaign on mount
   useEffect(() => {
     api()
       .get<PoetryStats>("/v1/poetry/stats")
       .then(setStats)
       .catch(() => {});
+    void refreshCampaign();
+  }, [api, refreshCampaign]);
+
+  const fetchNextCampaignPoem = useCallback(
+    async (excludeId?: number) => {
+      setCampaignLoading(true);
+      setCampaignError(null);
+      try {
+        const params: Record<string, string | number> = {};
+        if (excludeId) params.exclude = excludeId;
+        const res = await api().get<CampaignNextResponse>(
+          "/v1/poetry/theme-campaign/next",
+          params,
+        );
+        setCampaignPoem(res.poem);
+        setCampaignCompleted(res.completed);
+        setCampaignTheme(res.my_suggestion?.theme ?? "");
+        setCampaignNote(res.my_suggestion?.note ?? "");
+        void refreshCampaign();
+      } catch (e) {
+        const status = (e as { status?: number })?.status;
+        if (status === 403) {
+          setCampaignError("主题征集活动暂未开放");
+          void refreshCampaign();
+        } else {
+          setCampaignError(apiErrMsg(e, "加载待补诗词失败"));
+        }
+      } finally {
+        setCampaignLoading(false);
+      }
+    },
+    [api, refreshCampaign],
+  );
+
+  const openThemeMode = useCallback(() => {
+    setMode("theme");
+    setCampaignNotice(null);
+    setCampaignError(null);
+    if (!campaignPoem && !campaignCompleted) {
+      void fetchNextCampaignPoem();
+    }
+  }, [campaignPoem, campaignCompleted, fetchNextCampaignPoem]);
+
+  const submitCampaignTheme = useCallback(async () => {
+    if (!campaignPoem) return;
+    if (!campaignTheme) {
+      setCampaignError("请先选择一个主题");
+      return;
+    }
+    setCampaignSubmitting(true);
+    setCampaignError(null);
+    setCampaignNotice(null);
+    try {
+      const res = await api().post<{ message?: string }>(
+        `/v1/poetry/poems/${campaignPoem.id}/theme-suggestions`,
+        { theme: campaignTheme, note: campaignNote.trim() },
+      );
+      setCampaignNotice(res?.message || "已提交，等待管理员审核");
+      await fetchNextCampaignPoem(campaignPoem.id);
+    } catch (e) {
+      const status = (e as { status?: number })?.status;
+      if (status === 401) {
+        setCampaignError("请先登录后再提交主题建议");
+      } else if (status === 409) {
+        setCampaignError("这首诗已被标注主题，换一首试试");
+        await fetchNextCampaignPoem(campaignPoem.id);
+      } else {
+        setCampaignError(apiErrMsg(e, "提交失败，请稍后再试"));
+      }
+    } finally {
+      setCampaignSubmitting(false);
+    }
+  }, [api, campaignPoem, campaignTheme, campaignNote, fetchNextCampaignPoem]);
+
+  const loadMySuggestions = useCallback(async () => {
+    try {
+      const res = await api().get<{ items: MyThemeSuggestion[] }>(
+        "/v1/poetry/theme-suggestions/mine",
+      );
+      setMySuggestions(res.items);
+    } catch (e) {
+      setCampaignError(apiErrMsg(e, "加载我的补主题记录失败"));
+    }
   }, [api]);
+
+  const toggleMine = useCallback(() => {
+    setShowMine((prev) => {
+      const next = !prev;
+      if (next) void loadMySuggestions();
+      return next;
+    });
+  }, [loadMySuggestions]);
 
   // Browse when filters change
   const fetchBrowse = useCallback(
@@ -205,6 +400,96 @@ export default function Poetry() {
           : "浏览与搜索古典诗词"}
       </p>
 
+      {/* 「补主题」活动横幅 */}
+      {campaign?.enabled && (
+        <div
+          className="rounded-lg p-4 mb-5"
+          style={{
+            backgroundColor: "var(--color-primary-light)",
+            border: "1px solid var(--color-primary)",
+          }}
+        >
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div className="min-w-0">
+              <h2 className="text-base font-bold mb-1" style={{ color: "var(--color-primary)" }}>
+                {campaign.title || "为诗词补上主题"}
+              </h2>
+              <p className="text-xs mb-2" style={{ color: "var(--color-text-secondary)" }}>
+                {campaign.subtitle || "从主题标签开始，帮每一首诗找到它的位置。"}
+              </p>
+              <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+                已标注 {campaign.progress.themed.toLocaleString()} /{" "}
+                {campaign.progress.total.toLocaleString()} 首
+                {" · "}还差 {campaign.progress.missing.toLocaleString()} 首
+                {" · "}
+                {campaign.progress.contributors.toLocaleString()} 人参与
+                {campaign.ends_at && ` · 截止 ${campaign.ends_at.slice(0, 10)}`}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={openThemeMode}
+                className="px-4 py-2 text-sm rounded-lg text-white cursor-pointer border-none"
+                style={{ backgroundColor: "var(--color-primary)" }}
+              >
+                我来补一个
+              </button>
+              <button
+                onClick={toggleMine}
+                className="px-3 py-2 text-xs rounded-lg border cursor-pointer bg-transparent"
+                style={{
+                  borderColor: "var(--color-primary)",
+                  color: "var(--color-primary)",
+                }}
+              >
+                {showMine ? "收起我的记录" : "我的记录"}
+              </button>
+            </div>
+          </div>
+
+          {showMine && (
+            <div
+              className="mt-3 pt-3 space-y-1.5"
+              style={{ borderTop: "1px solid var(--color-border)" }}
+            >
+              {mySuggestions === null ? (
+                <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>加载中...</p>
+              ) : mySuggestions.length === 0 ? (
+                <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+                  你还没有提交过主题建议，点「我来补一个」开始吧。
+                </p>
+              ) : (
+                mySuggestions.map((s) => (
+                  <div key={s.id} className="flex items-center justify-between gap-3 text-xs">
+                    <span
+                      className="truncate"
+                      style={{ color: "var(--color-text-primary)" }}
+                    >
+                      《{s.poem_title}》 · {s.poem_dynasty} · {s.poem_author}
+                    </span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      <span style={{ color: "var(--color-primary)" }}>{s.theme}</span>
+                      <span
+                        style={{
+                          color:
+                            s.status === "approved"
+                              ? "var(--color-success)"
+                              : s.status === "rejected"
+                                ? "var(--color-text-muted)"
+                                : "var(--color-warning)",
+                        }}
+                      >
+                        {SUGGESTION_STATUS_LABELS[s.status] ?? s.status}
+                      </span>
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Mode switcher + Search */}
       <div
         className="flex items-center gap-3 mb-5 rounded-lg p-4"
@@ -214,10 +499,21 @@ export default function Poetry() {
           className="flex rounded-md overflow-hidden border text-xs shrink-0"
           style={{ borderColor: "var(--color-border)" }}
         >
-          {(["browse", "search", "discover"] as ViewMode[]).map((m) => (
+          {(
+            [
+              "browse",
+              "search",
+              "discover",
+              ...(campaign?.enabled ? (["theme"] as ViewMode[]) : []),
+            ] as ViewMode[]
+          ).map((m) => (
             <button
               key={m}
               onClick={() => {
+                if (m === "theme") {
+                  openThemeMode();
+                  return;
+                }
                 setMode(m);
                 if (m === "discover") fetchRandom();
               }}
@@ -227,7 +523,7 @@ export default function Poetry() {
                 color: mode === m ? "#fff" : "var(--color-text-secondary)",
               }}
             >
-              {m === "browse" ? "浏览" : m === "search" ? "搜索" : "发现"}
+              {MODE_LABELS[m]}
             </button>
           ))}
         </div>
@@ -429,6 +725,141 @@ export default function Poetry() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* THEME MODE — 补主题活动 */}
+      {mode === "theme" && (
+        <div
+          className="rounded-lg p-5"
+          style={{
+            backgroundColor: "var(--color-bg-card)",
+            boxShadow: "var(--shadow-sm)",
+          }}
+        >
+          {campaignError && (
+            <p className="text-sm mb-3" style={{ color: "var(--color-danger)" }}>
+              {campaignError}
+            </p>
+          )}
+          {campaignNotice && (
+            <p className="text-sm mb-3" style={{ color: "var(--color-success)" }}>
+              {campaignNotice}
+            </p>
+          )}
+
+          {campaignLoading && !campaignPoem && (
+            <div className="py-10 text-center text-sm" style={{ color: "var(--color-text-muted)" }}>
+              正在挑选一首待补主题的诗词...
+            </div>
+          )}
+
+          {!campaignLoading && campaignCompleted && !campaignPoem && (
+            <div className="py-10 text-center">
+              <p className="text-base mb-1" style={{ color: "var(--color-text-primary)" }}>
+                所有诗词都已经有主题了
+              </p>
+              <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+                感谢每一位参与补主题的用户
+              </p>
+            </div>
+          )}
+
+          {campaignPoem && (
+            <>
+              <div className="flex items-start justify-between gap-3 mb-1">
+                <h2 className="text-xl font-bold" style={{ color: "var(--color-text-primary)" }}>
+                  {campaignPoem.title}
+                </h2>
+                <span className="text-xs shrink-0" style={{ color: "var(--color-text-muted)" }}>
+                  #{campaignPoem.id}
+                </span>
+              </div>
+              <p className="text-sm mb-4" style={{ color: "var(--color-text-secondary)" }}>
+                {campaignPoem.dynasty} · {campaignPoem.author}
+                {campaignPoem.theme && ` · ${campaignPoem.theme}`}
+              </p>
+
+              <div
+                className="text-base leading-loose whitespace-pre-wrap mb-5 p-4 rounded-lg max-h-[40vh] overflow-y-auto"
+                style={{
+                  backgroundColor: "var(--color-bg-surface)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                {campaignPoem.content}
+              </div>
+
+              <p className="text-sm mb-2" style={{ color: "var(--color-text-secondary)" }}>
+                你觉得这首诗属于哪个主题？
+              </p>
+              <div className="flex flex-wrap gap-2 mb-4">
+                {(campaign?.themes ?? []).map((t) => {
+                  const active = campaignTheme === t.name;
+                  return (
+                    <button
+                      key={t.name}
+                      onClick={() => setCampaignTheme(t.name)}
+                      className="px-3 py-1.5 text-xs rounded-full border cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: active ? "var(--color-primary)" : "transparent",
+                        color: active ? "#fff" : "var(--color-text-secondary)",
+                        borderColor: active ? "var(--color-primary)" : "var(--color-border)",
+                      }}
+                    >
+                      {t.name}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-xs mb-1" style={{ color: "var(--color-text-muted)" }}>
+                补充说明（可选，最多 200 字，帮助管理员审核）
+              </p>
+              <textarea
+                value={campaignNote}
+                maxLength={200}
+                rows={2}
+                onChange={(e) => setCampaignNote(e.target.value)}
+                placeholder="例如：写羁旅途中思乡之情..."
+                className="w-full px-3 py-2 text-sm rounded-lg border outline-none resize-y mb-4"
+                style={{
+                  borderColor: "var(--color-border)",
+                  color: "var(--color-text-primary)",
+                  backgroundColor: "transparent",
+                }}
+              />
+
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={submitCampaignTheme}
+                  disabled={campaignSubmitting || !campaignTheme}
+                  className="px-5 py-2 text-sm rounded-lg text-white cursor-pointer border-none disabled:opacity-40"
+                  style={{ backgroundColor: "var(--color-primary)" }}
+                >
+                  {campaignSubmitting ? "提交中..." : "提交主题"}
+                </button>
+                <button
+                  onClick={() => {
+                    setCampaignNotice(null);
+                    setCampaignError(null);
+                    void fetchNextCampaignPoem(campaignPoem.id);
+                  }}
+                  disabled={campaignLoading}
+                  className="px-4 py-2 text-sm rounded-lg border cursor-pointer bg-transparent disabled:opacity-40"
+                  style={{
+                    borderColor: "var(--color-border)",
+                    color: "var(--color-text-secondary)",
+                  }}
+                >
+                  换一首
+                </button>
+                <span className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+                  提交后由管理员审核，通过即写入诗库主题
+                </span>
+              </div>
+            </>
+          )}
         </div>
       )}
 

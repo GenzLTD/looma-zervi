@@ -125,6 +125,12 @@ export const API_ROUTES = {
   POETRY_AUTHORS: "/v1/poetry/authors",
   POETRY_CHALLENGE_CURRENT: "/v1/poetry/challenge/current",
   POETRY_CHALLENGE_ENTRIES: "/v1/poetry/challenge/entries",
+  // Theme taxonomy + "补主题" campaign
+  POETRY_THEMES: "/v1/poetry/themes",
+  POETRY_THEME_CAMPAIGN: "/v1/poetry/theme-campaign",
+  POETRY_THEME_CAMPAIGN_NEXT: "/v1/poetry/theme-campaign/next",
+  POETRY_THEME_SUGGESTIONS_MINE: "/v1/poetry/theme-suggestions/mine",
+  POETRY_THEME_SUGGESTION: "/v1/poetry/poems",
 
   // Health
   HEALTH: "/health",
@@ -201,4 +207,9 @@ export const API_ROUTES = {
   ADMIN_SUPPORT_TICKETS: "/v1/admin/support/tickets",
   ADMIN_SUPPORT_TICKET: "/v1/admin/support/tickets",
   ADMIN_SUPPORT_SUMMARY: "/v1/admin/support/summary",
+  // Admin: poetry theme repair + campaign review
+  ADMIN_POETRY_THEME_SUMMARY: "/v1/admin/poetry/theme-summary",
+  ADMIN_POETRY_POEMS: "/v1/admin/poetry/poems",
+  ADMIN_POETRY_THEME_SUGGESTIONS: "/v1/admin/poetry/theme-suggestions",
+  ADMIN_POETRY_THEME_CAMPAIGN: "/v1/admin/poetry/theme-campaign",
 } as const;
