@@ -120,9 +120,9 @@ class TestPoetryManager:
 
     def test_get_poetry_stats(self, db):
         db.bulk_insert_poems([
-            {"title": "唐诗1", "author": "李白", "dynasty": "唐", "theme": "思乡", "content": "..."},
-            {"title": "宋诗1", "author": "苏轼", "dynasty": "宋", "theme": "咏物", "content": "..."},
-            {"title": "唐诗2", "author": "杜甫", "dynasty": "唐", "theme": "思乡", "content": "..."},
+            {"title": "唐诗1", "author": "李白", "dynasty": "唐", "theme": "思乡", "content": "床前明月光"},
+            {"title": "宋诗1", "author": "苏轼", "dynasty": "宋", "theme": "咏物", "content": "水光潋滟晴方好"},
+            {"title": "唐诗2", "author": "杜甫", "dynasty": "唐", "theme": "思乡", "content": "露从今夜白"},
         ])
         stats = db.get_poetry_stats()
         assert stats["total"] >= 3

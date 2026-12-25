@@ -285,6 +285,7 @@ def create_app(env="development"):
     from src.thomas_core.routes.compliance_routes import compliance_bp
     from src.api.routes.analytics_routes import analytics_bp
     from src.api.routes.admin_routes import admin_bp
+    from src.api.routes.admin_poetry_routes import admin_poetry_bp
     from src.api.routes.social_routes import social_bp  # 六度分隔社交图谱
     from src.api.routes.trust_routes import trust_bp    # Trust Agent 信任证明
     from src.api.routes.timeline_routes import timeline_bp  # Career timeline
@@ -337,6 +338,7 @@ def create_app(env="development"):
     app.register_blueprint(mbti_bp, url_prefix="/v1")
     app.register_blueprint(analytics_bp, url_prefix="/v1")
     app.register_blueprint(admin_bp, url_prefix="/v1")  # /v1/admin/*
+    app.register_blueprint(admin_poetry_bp, url_prefix="/v1")  # /v1/admin/poetry/*
     app.register_blueprint(social_bp, url_prefix="/v1/social")  # 六度分隔社交图谱
     app.register_blueprint(trust_bp, url_prefix="/v1/trust")    # Trust Agent 信任证明
     app.register_blueprint(timeline_bp, url_prefix="/v1/timeline")  # Career timeline

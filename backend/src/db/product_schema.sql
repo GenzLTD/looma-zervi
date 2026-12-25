@@ -283,7 +283,7 @@ CREATE TABLE poems (
     tags TEXT DEFAULT '',              -- comma-separated tags for filtering
     source TEXT DEFAULT 'imported',    -- imported | manual
     created_at TEXT DEFAULT (datetime('now')), publisher_id TEXT REFERENCES users(id), column_id TEXT REFERENCES columns(id),
-    UNIQUE(title, author)
+    content_hash TEXT NOT NULL         -- 正文去空白后的 sha256；唯一键，避免同题异诗被吞
 );
 
 CREATE TABLE driver_profiles (
@@ -361,6 +361,23 @@ CREATE TABLE challenge_entries (
     updated_at TEXT DEFAULT (datetime('now')),
     UNIQUE(round_id, user_id),
     FOREIGN KEY (round_id) REFERENCES challenge_rounds(id),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+-- 诗词主题征集：用户为未标主题的诗提交候选主题，admin 在看板审核。
+CREATE TABLE poetry_theme_suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    poem_id INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    theme TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | rejected
+    reviewed_by TEXT,
+    reviewed_at TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now')),
+    UNIQUE(poem_id, user_id),
+    FOREIGN KEY (poem_id) REFERENCES poems(id),
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
@@ -708,6 +725,10 @@ CREATE INDEX idx_poems_dynasty ON poems(dynasty);
 CREATE INDEX idx_poems_author ON poems(author);
 CREATE INDEX idx_poems_theme ON poems(theme);
 CREATE INDEX idx_poems_title ON poems(title);
+CREATE UNIQUE INDEX idx_poems_content_hash ON poems(content_hash);
+CREATE INDEX idx_poetry_theme_suggestions_status ON poetry_theme_suggestions(status, created_at);
+CREATE INDEX idx_poetry_theme_suggestions_poem ON poetry_theme_suggestions(poem_id);
+CREATE INDEX idx_poetry_theme_suggestions_user ON poetry_theme_suggestions(user_id);
 CREATE INDEX idx_columns_driver ON columns(driver_id);
 CREATE INDEX idx_articles_driver ON articles(driver_id);
 CREATE INDEX idx_articles_column ON articles(column_id);

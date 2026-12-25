@@ -525,13 +525,14 @@ CREATE TABLE IF NOT EXISTS poems (
     tags TEXT DEFAULT '',              -- comma-separated tags for filtering
     source TEXT DEFAULT 'imported',    -- imported | manual
     created_at TEXT DEFAULT (datetime('now')),
-    UNIQUE(title, author)
+    content_hash TEXT NOT NULL         -- 正文去空白后的 sha256；唯一键，避免同题异诗被吞
 );
 
 CREATE INDEX IF NOT EXISTS idx_poems_dynasty ON poems(dynasty);
 CREATE INDEX IF NOT EXISTS idx_poems_author ON poems(author);
 CREATE INDEX IF NOT EXISTS idx_poems_theme ON poems(theme);
 CREATE INDEX IF NOT EXISTS idx_poems_title ON poems(title);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_poems_content_hash ON poems(content_hash);
 -- NOTE: poems.publisher_id / column_id 由 init_schema 迁移块创建（旧库需先 ALTER 加列）
 
 -- ============================================
@@ -631,6 +632,29 @@ CREATE TABLE IF NOT EXISTS challenge_entries (
 );
 
 CREATE INDEX IF NOT EXISTS idx_challenge_entries_round ON challenge_entries(round_id);
+
+-- ============================================
+-- Poetry theme suggestions: 用户补主题征集 (admin 审核)
+-- ============================================
+CREATE TABLE IF NOT EXISTS poetry_theme_suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    poem_id INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    theme TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | rejected
+    reviewed_by TEXT,
+    reviewed_at TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now')),
+    UNIQUE(poem_id, user_id),
+    FOREIGN KEY (poem_id) REFERENCES poems(id),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_poetry_theme_suggestions_status ON poetry_theme_suggestions(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_poetry_theme_suggestions_poem ON poetry_theme_suggestions(poem_id);
+CREATE INDEX IF NOT EXISTS idx_poetry_theme_suggestions_user ON poetry_theme_suggestions(user_id);
 
 -- ============================================
 -- Knowledge: documents (szbenyx)
@@ -1262,6 +1286,13 @@ class DatabaseManager(CoreDB):
                 if "duplicate column" not in str(e):
                     logger.warning(
                         "Pre-migration ALTER TABLE users ADD COLUMN email_hash failed: %s", e
+                    )
+            try:
+                conn.execute("ALTER TABLE poems ADD COLUMN content_hash TEXT")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e) and "no such table" not in str(e):
+                    logger.warning(
+                        "Pre-migration ALTER TABLE poems ADD COLUMN content_hash failed: %s", e
                     )
             conn.executescript(SCHEMA_SQL)
             # 旧库的 appointment_sessions 没有 event_id；CREATE IF NOT EXISTS 不会补列。
@@ -2575,36 +2606,48 @@ END;
     # ============================================
     # Poetry operations (Jason)
     # ============================================
+    @staticmethod
+    def _poem_content_hash(content: str) -> str:
+        """sha256 of content with all whitespace removed (dedupe key)."""
+        return hashlib.sha256(
+            "".join((content or "").split()).encode("utf-8")
+        ).hexdigest()
+
     def insert_poem(self, title: str, author: str = "", dynasty: str = "",
                     theme: str = "", content: str = "", tags: str = "",
                     source: str = "imported") -> int:
-        """Insert a single poem. Returns the row id."""
+        """Insert a single poem. Returns the row id (0 if duplicate content)."""
         with self.get_conn() as conn:
             cursor = conn.execute(
-                """INSERT OR IGNORE INTO poems (title, author, dynasty, theme, content, tags, source)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (title, author, dynasty, theme, content, tags, source)
+                """INSERT OR IGNORE INTO poems
+                   (title, author, dynasty, theme, content, tags, source, content_hash)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (title, author, dynasty, theme, content, tags, source,
+                 self._poem_content_hash(content))
             )
+        if not cursor.rowcount:
+            return 0
         return cursor.lastrowid or 0
 
     def bulk_insert_poems(self, poems: list[dict]) -> int:
         """Bulk insert poems from a list of dicts.
         Each dict must have: title, content. Optional: author, dynasty, theme, tags.
-        Returns count of inserted rows."""
+        Duplicate content (same content_hash) is skipped.
+        Returns count of actually inserted rows."""
         inserted = 0
         with self.get_conn() as conn:
             for p in poems:
-                try:
-                    conn.execute(
-                        """INSERT OR IGNORE INTO poems (title, author, dynasty, theme, content, tags, source)
-                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                        (p.get("title", ""), p.get("author", ""), p.get("dynasty", ""),
-                         p.get("theme", ""), p.get("content", ""), p.get("tags", ""),
-                         p.get("source", "imported"))
-                    )
+                content = p.get("content", "")
+                cur = conn.execute(
+                    """INSERT OR IGNORE INTO poems
+                       (title, author, dynasty, theme, content, tags, source, content_hash)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (p.get("title", ""), p.get("author", ""), p.get("dynasty", ""),
+                     p.get("theme", ""), content, p.get("tags", ""),
+                     p.get("source", "imported"), self._poem_content_hash(content))
+                )
+                if cur.rowcount:
                     inserted += 1
-                except sqlite3.IntegrityError:
-                    pass  # duplicate title, skip
         return inserted
 
     def get_poem_by_id(self, poem_id: int):
@@ -2874,7 +2917,8 @@ END;
                 "SELECT dynasty, COUNT(*) as cnt FROM poems GROUP BY dynasty ORDER BY cnt DESC LIMIT 20"
             ).fetchall()
             themes = conn.execute(
-                "SELECT theme, COUNT(*) as cnt FROM poems GROUP BY theme ORDER BY cnt DESC LIMIT 20"
+                "SELECT theme, COUNT(*) as cnt FROM poems "
+                "WHERE TRIM(theme) != '' GROUP BY theme ORDER BY cnt DESC LIMIT 20"
             ).fetchall()
         return {
             "total": total,

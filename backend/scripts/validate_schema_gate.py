@@ -21,7 +21,8 @@ CORE = {"users", "user_identities", "consents", "audit_logs",
 # c7c9833 US1 注销审计 account_deletions + US3 远程开关 app_config 共 2 张
 # 2026-12-21 管理台工单 support_tickets + support_ticket_messages 共 2 张
 # jobfair_checkins：现场签到记账，不授予场次成员。
-# → 当前 core14 + product67 = 81 张。缺表/多表都会在此门禁暴露。
+# 2026-12-25 诗词主题征集 poetry_theme_suggestions 1 张。
+# → 当前 core14 + product68 = 82 张。缺表/多表都会在此门禁暴露。
 PRODUCT = {
     "account_deletions", "app_config",
     "act1_sessions", "applications", "appointment_records", "appointment_sessions",
@@ -35,7 +36,8 @@ PRODUCT = {
     "jobfair_event_members", "jobfair_events", "llm_usage", "match_consensus",
     "match_report_items", "match_reports", "micro_feedback", "mission_completions",
     "narrative_events", "narrative_feedback", "narrative_sessions",
-    "navigator_memories", "online_resumes", "orders", "poems", "product_events",
+    "navigator_memories", "online_resumes", "orders", "poems",
+    "poetry_theme_suggestions", "product_events",
     "query_logs", "quiz_sessions", "quota_records", "report_sharing",
     "sales_inquiries", "service_records", "share_codes", "sms_code_sessions",
     "spread_bonus_grants", "subscriptions", "support_ticket_messages", "support_tickets",

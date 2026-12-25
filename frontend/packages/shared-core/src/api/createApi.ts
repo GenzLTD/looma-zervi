@@ -897,6 +897,57 @@ export function createAdminApi(client: ApiClient) {
         `${API_ROUTES.ADMIN_SUPPORT_TICKET}/${encodeURIComponent(id)}/reply`,
         payload,
       ),
+
+    /** Poetry theme repair + "补主题" campaign */
+    poetryThemeSummary: () =>
+      client.get<import("../types/admin").PoetryThemeSummaryResponse>(
+        API_ROUTES.ADMIN_POETRY_THEME_SUMMARY,
+      ),
+    poetryPoems: (params?: {
+      missing_theme?: number | string;
+      q?: string;
+      page?: number;
+      page_size?: number;
+    }) =>
+      client.get<import("../types/admin").AdminPoetryPoemsResponse>(
+        API_ROUTES.ADMIN_POETRY_POEMS,
+        params,
+      ),
+    updatePoetryPoem: (id: number, theme: string) =>
+      client.patch<import("../types/admin").AdminPoetryPoemUpdateResponse>(
+        `${API_ROUTES.ADMIN_POETRY_POEMS}/${id}`,
+        { theme },
+      ),
+    poetrySuggestions: (params?: {
+      status?: "pending" | "approved" | "rejected" | "all";
+      page?: number;
+      page_size?: number;
+    }) =>
+      client.get<import("../types/admin").AdminPoetrySuggestionsResponse>(
+        API_ROUTES.ADMIN_POETRY_THEME_SUGGESTIONS,
+        params,
+      ),
+    approvePoetrySuggestion: (id: number) =>
+      client.post<import("../types/admin").AdminPoetrySuggestionActionResponse>(
+        `${API_ROUTES.ADMIN_POETRY_THEME_SUGGESTIONS}/${id}/approve`,
+        {},
+      ),
+    rejectPoetrySuggestion: (id: number) =>
+      client.post<import("../types/admin").AdminPoetrySuggestionActionResponse>(
+        `${API_ROUTES.ADMIN_POETRY_THEME_SUGGESTIONS}/${id}/reject`,
+        {},
+      ),
+    poetryCampaign: () =>
+      client.get<import("../types/admin").PoetryThemeCampaign>(
+        API_ROUTES.ADMIN_POETRY_THEME_CAMPAIGN,
+      ),
+    updatePoetryCampaign: (
+      payload: import("../types/admin").PoetryCampaignUpdatePayload,
+    ) =>
+      client.put<import("../types/admin").PoetryThemeCampaign>(
+        API_ROUTES.ADMIN_POETRY_THEME_CAMPAIGN,
+        payload,
+      ),
   };
 }
 

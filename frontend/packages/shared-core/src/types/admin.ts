@@ -333,3 +333,108 @@ export interface SupportTicketWriteResponse {
   ok: boolean;
   ticket: SupportTicketDetail;
 }
+
+/** Poetry theme repair + "补主题" campaign (admin) */
+export interface PoetryThemeProgress {
+  total: number;
+  themed: number;
+  missing: number;
+  pending_suggestions: number;
+  approved_suggestions: number;
+  rejected_suggestions: number;
+  contributors: number;
+}
+
+export interface PoetryThemeCount {
+  name: string;
+  count: number;
+}
+
+export interface PoetryThemeCampaign {
+  enabled: boolean;
+  active: boolean;
+  title: string;
+  subtitle: string;
+  ends_at: string;
+  updated_at: string;
+}
+
+/** GET /v1/admin/poetry/theme-summary */
+export interface PoetryThemeSummaryResponse extends PoetryThemeProgress {
+  distribution: PoetryThemeCount[];
+  campaign: PoetryThemeCampaign;
+  themes: string[];
+}
+
+export interface AdminPoetryPoem {
+  id: number;
+  title: string;
+  author: string;
+  dynasty: string;
+  theme: string;
+  content_preview: string;
+  suggestion_count: number;
+}
+
+/** GET /v1/admin/poetry/poems */
+export interface AdminPoetryPoemsResponse {
+  items: AdminPoetryPoem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface AdminPoetrySuggestion {
+  id: number;
+  poem_id: number;
+  user_id: string;
+  theme: string;
+  note: string | null;
+  status: string;
+  created_at: string;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  poem_title: string;
+  poem_author: string;
+  poem_dynasty: string;
+  poem_theme: string;
+  content_preview: string;
+  user_email: string | null;
+  user_name: string | null;
+}
+
+/** GET /v1/admin/poetry/theme-suggestions */
+export interface AdminPoetrySuggestionsResponse {
+  items: AdminPoetrySuggestion[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface AdminPoetryPoemUpdateResponse {
+  ok: boolean;
+  poem: {
+    id: number;
+    title: string;
+    author: string;
+    dynasty: string;
+    theme: string;
+  };
+}
+
+export interface AdminPoetrySuggestionActionResponse {
+  ok: boolean;
+  suggestion_id: number;
+  status?: string;
+  poem_id?: number;
+  theme?: string;
+  poem_title?: string;
+}
+
+/** PUT /v1/admin/poetry/theme-campaign */
+export interface PoetryCampaignUpdatePayload {
+  enabled: boolean;
+  title: string;
+  subtitle: string;
+  ends_at: string;
+}
