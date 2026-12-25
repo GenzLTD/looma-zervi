@@ -901,6 +901,37 @@ CREATE TABLE jobfair_event_companies (
     UNIQUE(event_id, company_id)
 );
 
+-- 招聘会现场签到。只记账，不写入 jobfair_event_members。
+-- 两种身份：jobseeker（登录用户，user_id 非空）与 visitor（访客，如求职者亲属，
+-- 无账号，user_id 为 NULL，以 NTAG 短 ID 作唯一标识）。user_id 可空但保留 FK
+-- （SQLite/PG 中 NULL 不触发外键），因此访客合法。
+CREATE TABLE jobfair_checkins (
+    id               TEXT PRIMARY KEY,
+    user_id          TEXT,                              -- 可空：visitor 为 NULL
+    identity_type    TEXT NOT NULL DEFAULT 'jobseeker',  -- jobseeker / visitor
+    short_id         TEXT,                              -- NTAG 短 ID（4-hex），visitor 标识
+    visitor_relation TEXT,                              -- 可选：亲属/朋友/其他
+    event_id         TEXT,
+    intent           TEXT DEFAULT '',
+    checked_in_at    TEXT DEFAULT (datetime('now')),
+    -- ai-passport 第一层授权桥：短 ID 是关联句柄，绑定会话是服务端锚点。
+    -- 一次性绑定 = 同一 (short_id, event_id) 只允许一个 active 会话；
+    -- 重新绑定把旧会话置 superseded，撤销/活动结束置 revoked。
+    bind_session_id  TEXT,                              -- 绑定会话 UUID；NULL=未绑定
+    bind_status      TEXT,                              -- active / superseded / revoked / NULL
+    bound_at         TEXT,                              -- 首次绑定时间
+    revoked_at       TEXT,                              -- 失效时间（superseded 或 revoked）
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+CREATE INDEX idx_jobfair_checkins_user
+    ON jobfair_checkins(user_id, checked_in_at DESC);
+CREATE INDEX idx_jobfair_checkins_short_id
+    ON jobfair_checkins(short_id, event_id);
+-- 唯一 active 约束：short_id 为 NULL 的 jobseeker 签到不参与（SQLite/PG 均允许多个 NULL）。
+CREATE UNIQUE INDEX uq_jobfair_checkins_active_bind
+    ON jobfair_checkins(short_id, event_id)
+    WHERE bind_status = 'active';
+
 -- ============================================
 -- US1 agc-release-readiness: account_deletions（注销审计）
 -- 写入方为宿主 account 路由（/v1/account/delete）；email_before 脱敏存储；

@@ -20,7 +20,8 @@ CORE = {"users", "user_identities", "consents", "audit_logs",
 # 6520ff2 jobfair 8 张 + b04f51c 场景 3 张 + def1ad5 derived_profiles 1 张
 # c7c9833 US1 注销审计 account_deletions + US3 远程开关 app_config 共 2 张
 # 2026-12-21 管理台工单 support_tickets + support_ticket_messages 共 2 张
-# → 当前 core14 + product66 = 80 张。缺表/多表都会在此门禁暴露。
+# jobfair_checkins：现场签到记账，不授予场次成员。
+# → 当前 core14 + product67 = 81 张。缺表/多表都会在此门禁暴露。
 PRODUCT = {
     "account_deletions", "app_config",
     "act1_sessions", "applications", "appointment_records", "appointment_sessions",
@@ -29,7 +30,8 @@ PRODUCT = {
     "derived_profiles", "documents", "domain_visits", "driver_profiles",
     "emergent_strategy_log", "enterprise_users", "enterprises", "favorites",
     "feedback", "fleet_members", "fleets", "game_profiles", "huawei_push_tokens",
-    "invite_codes", "invite_redemptions", "job_posts", "jobfair_event_companies",
+    "invite_codes", "invite_redemptions", "job_posts", "jobfair_checkins",
+    "jobfair_event_companies",
     "jobfair_event_members", "jobfair_events", "llm_usage", "match_consensus",
     "match_report_items", "match_reports", "micro_feedback", "mission_completions",
     "narrative_events", "narrative_feedback", "narrative_sessions",

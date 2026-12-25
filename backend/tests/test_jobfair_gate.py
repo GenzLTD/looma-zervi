@@ -34,6 +34,7 @@ def test_disabled_jobfair_leaves_product_routes(monkeypatch):
     assert client.get("/v1/companies").status_code == 404
     assert client.post("/v1/jobfair/events", json={"name": "南粤"}).status_code == 404
     assert client.get("/v1/jobfair/events").status_code == 404
+    assert client.post("/v1/jobfair/check-in", json={"event_id": "x"}).status_code == 404
 
     listed = client.get("/v1/jobs/list")
     assert listed.status_code == 200
