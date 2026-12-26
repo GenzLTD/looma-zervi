@@ -351,6 +351,7 @@ def create_app(env="development"):
     # 参会企业和在线简历进入主产品的常开路径。
     if app.config.get("JOBFAIR_ENABLED"):
         from src.api.routes.jobfair_event_routes import jobfair_event_bp
+        from src.api.routes.jobfair_landing_routes import jobfair_landing_bp
 
         app.register_blueprint(sms_auth_bp, url_prefix="/v1/auth/sms")
         app.register_blueprint(company_bp, url_prefix="/v1/companies")
@@ -360,6 +361,8 @@ def create_app(env="development"):
         app.register_blueprint(service_record_bp, url_prefix="/v1")
         app.register_blueprint(feedback_bp, url_prefix="/v1")
         app.register_blueprint(jobfair_event_bp, url_prefix="/v1/jobfair")
+        # NTAG 入口页挂在根路径 /j/<event_id>（无 url_prefix），优先于 SPA 兜底。
+        app.register_blueprint(jobfair_landing_bp)
         app.logger.info("[jobfair] enabled")
     else:
         app.logger.info("[jobfair] disabled")

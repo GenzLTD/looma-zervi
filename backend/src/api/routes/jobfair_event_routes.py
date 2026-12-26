@@ -19,6 +19,7 @@ Endpoints (url_prefix=/v1/jobfair):
   POST /check-in/visitor               访客轻量签到（无鉴权，NTAG 短 ID 标识）
   POST /passport/bind                  登录用户用短 ID 认领访客签到并建立绑定会话
   POST /passport/revoke                登录用户撤销自己在某场的 active 绑定会话
+  GET  /passport/view                  设备显示视图（无鉴权只读），产出 result_show 五字段
 
 授权桥第一层（静态 short_id 只作关联句柄，服务端持有会话状态）：
   一次性绑定 —— 同一 (short_id, event_id) 只允许一个 active 会话（部分唯一索引）；
@@ -786,6 +787,112 @@ def revoke_short_id():
         event_id=event_id,
         short_id=short_id or None,
         revoked_count=revoked,
+    )
+
+
+# ── ai-passport result_show 显示契约（106 母舰接入提案 §5.2）──
+# 牌机只消费视图：kind/headline/lines/status/ttl_s 五个字段，越界即截断。
+_PASSPORT_VIEW_KIND = "jobfair.checkin"
+_HEADLINE_LIMIT = 24
+_LINE_LIMIT = 20
+_MAX_LINES = 3
+_STATUS_LIMIT = 16
+_VIEW_TTL_S = 120
+_EMPTY_TTL_S = 30
+
+
+def _clip(text: str, limit: int) -> str:
+    """按字符数截断，保证设备显示宽度（中文按 1 字符计）。"""
+    s = str(text or "").strip()
+    return s if len(s) <= limit else s[: max(0, limit - 1)] + "…"
+
+
+def _hhmm(value: str) -> str:
+    """兼容 SQLite datetime('now') 与 ISO-8601，取 HH:MM。"""
+    s = str(value or "").strip()
+    if len(s) >= 16 and s[4:5] == "-" and s[13:14] == ":":
+        return s[11:16]
+    return ""
+
+
+@jobfair_event_bp.route("/passport/view", methods=["GET"])
+def passport_view():
+    """设备显示视图：把签到/绑定状态压成 result_show 五字段（无鉴权只读）。
+
+    GET /v1/jobfair/passport/view?short_id=<id>[&event_id=<id>]
+    面向 M5 网关 / 鸿蒙调试页，产出可直接转发给牌机 result_show：
+      kind=jobfair.checkin、headline<=24、lines<=3x20、status<=16、ttl_s 30-600。
+    严格只读、不建行；不回 short_id/user_id/event_id/checkin_id 等标识；
+    query 里 token/resume/profile 之类参数一律忽略。无签到或场次失效时
+    返回显式 empty/degraded，不编造业务数据。速率限制与网关凭据保护
+    留到设备凭据裁定（Phase 4）之后。
+    """
+    short_id = str(request.args.get("short_id") or "").strip()
+    event_id = str(request.args.get("event_id") or "").strip()
+    if not short_id or not _SHORT_ID_RE.fullmatch(short_id):
+        return jsonify(error="bad_request", message="短 ID 格式不合法"), 400
+
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            sql = """SELECT id, event_id, checked_in_at, bind_status
+                       FROM jobfair_checkins
+                      WHERE short_id = ?"""
+            params = [short_id]
+            if event_id:
+                sql += " AND event_id = ?"
+                params.append(event_id)
+            sql += " ORDER BY checked_in_at DESC, id DESC LIMIT 1"
+            row = conn.execute(sql, params).fetchone()
+            if not row:
+                return jsonify(
+                    kind=_PASSPORT_VIEW_KIND,
+                    headline="未找到入场记录",
+                    lines=[],
+                    status="empty",
+                    ttl_s=_EMPTY_TTL_S,
+                )
+            rec = dict(row)
+            ev = conn.execute(
+                "SELECT id, name, status FROM jobfair_events WHERE id = ?",
+                (rec["event_id"],),
+            ).fetchone()
+            companies = conn.execute(
+                "SELECT COUNT(*) AS n FROM jobfair_event_companies WHERE event_id = ?",
+                (rec["event_id"],),
+            ).fetchone()
+    except Exception as e:
+        logger.error("jobfair passport view failed: %s", e)
+        return jsonify(error="db_error", message="读取入场视图失败"), 500
+
+    company_n = int((dict(companies)["n"] if companies else 0) or 0)
+    event = dict(ev) if ev else None
+    hhmm = _hhmm(rec["checked_in_at"])
+    lines = [_clip(f"{hhmm} 入场" if hhmm else "已入场", _LINE_LIMIT)]
+    if company_n > 0:
+        lines.append(_clip(f"本场 {company_n} 家企业", _LINE_LIMIT))
+
+    bind_status = rec["bind_status"]
+    if bind_status == "active":
+        lines.append(_clip("已绑定会话", _LINE_LIMIT))
+        status = "已入场·已绑定"
+    elif bind_status in ("superseded", "revoked"):
+        lines.append(_clip("会话已失效", _LINE_LIMIT))
+        status = "degraded"
+    else:
+        status = "已入场·未绑定"
+    if event and event["status"] == "closed":
+        lines.append(_clip("本场已结束", _LINE_LIMIT))
+        status = "degraded"
+
+    return jsonify(
+        kind=_PASSPORT_VIEW_KIND,
+        headline=_clip(
+            f"{event['name']} · 入场" if event else "入场签到", _HEADLINE_LIMIT
+        ),
+        lines=lines[:_MAX_LINES],
+        status=_clip(status, _STATUS_LIMIT),
+        ttl_s=_VIEW_TTL_S,
     )
 
 
