@@ -119,4 +119,9 @@ rsync -az \
   "$root/scripts/looma-nginx.conf" \
   "$root/scripts/ci-ssh.sh" \
   "${user}@${host}:~/looma/releases/${sha}/scripts/"
+# 站点文件纳管目录：源路径不带尾斜杠，rsync 才会把 nginx/ 这个目录本身建到
+# releases/<sha>/scripts/ 下（带尾斜杠会把里面的文件平铺进 scripts/，目录就没了）。
+rsync -az \
+  "$root/scripts/nginx" \
+  "${user}@${host}:~/looma/releases/${sha}/scripts/"
 ssh "${ssh_opts[@]}" "${user}@${host}" "chmod 755 ~/looma/releases/${sha}/scripts/deploy-looma-106.sh && ~/looma/releases/${sha}/scripts/deploy-looma-106.sh ${sha}"
