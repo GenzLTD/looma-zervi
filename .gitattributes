@@ -1,2 +1,8 @@
 # Ensure shell scripts always use LF line endings, even on Windows
 *.sh text eol=lf
+
+# nginx 站点配置与 systemd unit 会被部署到 Linux 宿主，必须保持 LF。
+# 少了这一条，Windows 上 checkout 出来的 CRLF 会让部署文件与线上 sha256 不一致，
+# 出现「仓库里看着一样、线上跑的是另一份」的问题。
+*.conf text eol=lf
+*.service text eol=lf

@@ -41,6 +41,20 @@ check_tree() {
     echo "FATAL: 缺 looma-nginx.conf" >&2
     exit 1
   }
+  # 站点文件纳管目录：缺了它，本次部署会把服务器上手工维护的站点文件原样留着，
+  # 仓库与线上继续漂移——那正是要根治的问题，不允许静默跳过。
+  [ -d "$root/scripts/nginx" ] || {
+    echo "FATAL: 缺 scripts/nginx/（站点文件纳管目录）" >&2
+    exit 1
+  }
+  site_count=0
+  for site_f in "$root"/scripts/nginx/*.conf; do
+    [ -e "$site_f" ] && site_count=$((site_count + 1))
+  done
+  [ "$site_count" -ge 4 ] || {
+    echo "FATAL: scripts/nginx/ 只有 $site_count 个 .conf，期望 >= 4（站点文件可能被误删）" >&2
+    exit 1
+  }
 }
 
 if [ "${DRY_RUN:-0}" = "1" ]; then
@@ -127,6 +141,29 @@ if ! command -v nginx >/dev/null 2>&1; then
 fi
 sudo cp "$REL/scripts/looma-nginx.conf" /etc/nginx/sites-available/looma.conf
 sudo ln -sfn /etc/nginx/sites-available/looma.conf /etc/nginx/sites-enabled/looma.conf
+
+# ── 其余站点文件：此前只在服务器上手工维护，无法审计 / 复现 / 防回归 ──
+# 现已纳入 scripts/nginx/ 纳管。这里按目录遍历安装，不在脚本里硬写域名，
+# 避免手抄域名出错（szbolent / szobolent 之类，一个字符之差就是另一个站点）。
+# 站点文件名即 server_name，改名必须同步改 nginx 的 server_name 与 DNS。
+NGINX_SITES_DIR="$REL/scripts/nginx"
+[ -d "$NGINX_SITES_DIR" ] || {
+  echo "FATAL: 缺 $NGINX_SITES_DIR（站点文件纳管目录）" >&2
+  exit 1
+}
+STAMP="$(date +%Y%m%d-%H%M%S)"
+for site_src in "$NGINX_SITES_DIR"/*.conf; do
+  [ -e "$site_src" ] || continue
+  site_name="$(basename "$site_src")"
+  if [ -f "/etc/nginx/sites-available/$site_name" ]; then
+    sudo cp "/etc/nginx/sites-available/$site_name" \
+      "/etc/nginx/sites-available/$site_name.bak.$STAMP"
+  fi
+  sudo cp "$site_src" "/etc/nginx/sites-available/$site_name"
+  sudo ln -sfn "/etc/nginx/sites-available/$site_name" "/etc/nginx/sites-enabled/$site_name"
+  say "nginx site <- $site_name"
+done
+
 sudo rm -f /etc/nginx/sites-enabled/default
 sudo nginx -t
 sudo systemctl enable nginx
