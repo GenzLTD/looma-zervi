@@ -14,7 +14,7 @@ api.genz.ltd → Cloudflare → Vultr 139.180.184.25 (backend Docker)
 | File | Purpose |
 |------|---------|
 | `.github/workflows/deploy-overseas.yml` | Tag-triggered deploy workflow |
-| `nginx-looma-zervi-overseas.conf` | Nginx config for api.genz.ltd |
+| `docs/legacy/nginx-looma-zervi-overseas.conf` | 历史配置（海外部署线已退役；仅存档，不是现行 api.genz.ltd 入口） |
 
 ## Step 1: GitHub Secrets
 

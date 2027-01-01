@@ -135,7 +135,9 @@ curl -sf http://127.0.0.1:5200/health
 
 如需参考历史配置，使用 `docs/legacy/nginx-looma-zervi.conf`；现行部署不再以该文件为入口。
 
-> ⚠️ **端口对齐：** 模板已统一为 `proxy_pass http://127.0.0.1:5200`（与 `gunicorn_config.py` / `dev.sh` 一致）。
+现行站点配置在 `scripts/nginx/`（由 `scripts/deploy-looma-106.sh` 安装；脚本断言至少 4 个站点文件），另有兼容入口 `scripts/looma-nginx.conf`；以二者为准，`docs/legacy/` 仅存档。
+
+> ⚠️ **端口对齐：** 示例片段已统一为 `proxy_pass http://127.0.0.1:5200`（与 `gunicorn_config.py` / `dev.sh` 一致），现行来源见 `scripts/looma-nginx.conf`。
 
 ```nginx
 location /v1/ {
