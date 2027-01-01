@@ -1306,6 +1306,24 @@ class DatabaseManager(CoreDB):
             except sqlite3.OperationalError as e:
                 if "duplicate column" not in str(e) and "no such table" not in str(e):
                     logger.warning("Migration ALTER jobfair_events.ends_at failed: %s", e)
+            # 展位牌 MVP：旧库 companies 没有 short_name；CREATE IF NOT EXISTS
+            # 不会补列（2027-01-01）。
+            try:
+                conn.execute(
+                    "ALTER TABLE companies ADD COLUMN short_name TEXT DEFAULT ''"
+                )
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e) and "no such table" not in str(e):
+                    logger.warning("Migration ALTER companies.short_name failed: %s", e)
+            try:
+                conn.execute(
+                    "ALTER TABLE companies ADD COLUMN short_name_source TEXT DEFAULT ''"
+                )
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e) and "no such table" not in str(e):
+                    logger.warning(
+                        "Migration ALTER companies.short_name_source failed: %s", e
+                    )
             try:
                 conn.execute(
                     "ALTER TABLE appointment_sessions ADD COLUMN event_id TEXT"

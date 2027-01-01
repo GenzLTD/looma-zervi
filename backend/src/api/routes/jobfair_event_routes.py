@@ -896,6 +896,64 @@ def passport_view():
     )
 
 
+@jobfair_event_bp.route("/events/<event_id>/booths", methods=["GET"])
+def event_booths(event_id: str):
+    """场次展位表：公开匿名只读（无鉴权、无 PII、无外呼）。
+
+    GET /v1/jobfair/events/<event_id>/booths
+    面向 M5 网关（三层契约 §2.2）：106 只提供「事实清单」——展位号 +
+    企业全称 + 已回填简称；选 2-3 行、压 20 字、参与度日志由 M5 完成，
+    106 不替 M5 排版。只返回已登记到本场且展位号非空的企业；short_name
+    未回填时回落空串（M5 自行降级措辞），绝不拿全称截断凑数。场次不存在
+    返回 404；已关闭场次仍返回数据（event_status 供端上降级）。
+
+    注意：split 模式（THOMAS_SCHEMA_SPLIT=1，默认）下 schema_loader 只做
+    CREATE IF NOT EXISTS，已存在的 companies 表不会自动补 short_name 列；
+    本端点按 PRAGMA 探测自适应——列缺失时回落基础查询（short_name 一律
+    空串），绝不 500。正式补列由 scripts/backfill_company_short_names.py
+    幂等完成（部署后跑一次即可）。
+    """
+    try:
+        db = _db()
+        with db.get_conn() as conn:
+            ev = conn.execute(
+                "SELECT id, name, status FROM jobfair_events WHERE id = ?",
+                (event_id,),
+            ).fetchone()
+            if not ev:
+                return jsonify(error="not_found", message="招聘会不存在"), 404
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(companies)")}
+            has_short = "short_name" in cols
+            sql = """SELECT co.booth_no, co.name{}
+                     FROM jobfair_event_companies ec
+                     JOIN companies co ON co.id = ec.company_id
+                    WHERE ec.event_id = ? AND co.booth_no <> ''
+                    ORDER BY co.booth_no, co_name""".format(
+                ", co.short_name" if has_short else ", '' AS short_name"
+            ).replace("co_name", "co.name")
+            rows = conn.execute(sql, (event_id,)).fetchall()
+    except Exception as e:
+        logger.error("jobfair booths failed: %s", e)
+        return jsonify(error="db_error", message="读取展位表失败"), 500
+
+    event = dict(ev)
+    booths = [
+        {
+            "booth_no": r["booth_no"],
+            "name": r["name"],
+            "short_name": (r["short_name"] or "").strip(),
+        }
+        for r in rows
+    ]
+    return jsonify(
+        event_id=event["id"],
+        event_name=event["name"],
+        event_status=event["status"],
+        count=len(booths),
+        booths=booths,
+    )
+
+
 @jobfair_event_bp.route("/events/<event_id>/fit", methods=["POST"])
 @require_auth
 @require_consent("jobseeker_core")
