@@ -166,13 +166,20 @@ def test_event_window_is_explicit_and_limits_recommendations(client, app):
     outsider, _ = _register(client, "seek-outsider@test.com")
     _grant(client, outsider)
 
+    # 窗口必须相对"今天"构造：此前硬编码 2026-09-01~2026-12-31，2027-01-01 起
+    # 窗口过期，测试从此永久红（日期定时炸弹）。
+    from datetime import date, timedelta
+
+    _in_start = (date.today() - timedelta(days=30)).isoformat()
+    _in_end = (date.today() + timedelta(days=30)).isoformat()
+
     db = DatabaseManager(app.config["DATABASE_PATH"])
     with db.get_conn() as conn:
         conn.execute("INSERT INTO companies (id, name) VALUES ('co-fair', '南粤')")
         conn.execute("INSERT INTO companies (id, name) VALUES ('co-other', '财务所')")
         conn.execute(
-            """INSERT INTO jobfair_events (id, name, status, starts_at, ends_at)
-               VALUES ('fair-open', '2026秋招', 'open', '2026-09-01', '2026-12-31')"""
+            f"""INSERT INTO jobfair_events (id, name, status, starts_at, ends_at)
+               VALUES ('fair-open', '2026秋招', 'open', '{_in_start}', '{_in_end}')"""
         )
         conn.execute(
             """INSERT INTO jobfair_events (id, name, status, starts_at, ends_at)
