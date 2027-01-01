@@ -86,7 +86,7 @@ Looma 无 poets 表、无 like/view 计数；门户侧做字段适配与作者�
 
 ### 1.3 Nginx 参考（api 节点）
 
-基于 `looma-zervi/nginx-looma-zervi.conf` 扩展：
+基于历史配置 `looma-zervi/docs/legacy/nginx-looma-zervi.conf` 研究扩展；现行部署不得直接复用该文件：
 
 ```nginx
 # /etc/nginx/sites-enabled/api.szbolent.com.cn
@@ -429,7 +429,7 @@ VITE_LOOMA_API_BASE=
 | `backend/src/api/routes/poetry_routes.py` | 诗词 HTTP 路由（内部 `db/manager.py`） |
 | ~~`cloudbase/`~~ | 已删除（2026-09，Supabase 统一认证取代） |
 | `frontend/packages/miniprogram/utils/config.ts` | 小程序 API_BASE |
-| `nginx-looma-zervi.conf` | Nginx 模板 |
+| `docs/legacy/nginx-looma-zervi.conf` | 历史 Nginx 模板（非现行入口） |
 | `scripts/verify-closed-loop.sh` | 闭环烟雾测试 |
 
 ### szbolent-portal

@@ -133,9 +133,11 @@ curl -sf http://127.0.0.1:5200/health
 
 #### 1.3 Nginx 反代
 
-使用仓库根目录 `nginx-looma-zervi.conf` 为模板。
+如需参考历史配置，使用 `docs/legacy/nginx-looma-zervi.conf`；现行部署不再以该文件为入口。
 
-> ⚠️ **端口对齐：** 模板已统一为 `proxy_pass http://127.0.0.1:5200`（与 `gunicorn_config.py` / `dev.sh` 一致）。
+现行站点配置在 `scripts/nginx/`（由 `scripts/deploy-looma-106.sh` 安装；脚本断言至少 4 个站点文件），主入口为 `scripts/looma-nginx.conf`（部署脚本复制为 `/etc/nginx/sites-available/looma.conf`）；以二者为准，`docs/legacy/` 仅存档。
+
+> ⚠️ **端口对齐：** 示例片段已统一为 `proxy_pass http://127.0.0.1:5200`（与 `gunicorn_config.py` / `dev.sh` 一致），现行来源见 `scripts/looma-nginx.conf`。
 
 ```nginx
 location /v1/ {
@@ -165,7 +167,7 @@ pnpm install
 pnpm --filter @looma/planetx build
 pnpm --filter @looma/saas build
 
-# 部署 dist 至 Nginx root / alias（见 nginx-looma-zervi.conf）
+# 历史参考：部署 dist 至 Nginx root / alias（见 docs/legacy/nginx-looma-zervi.conf）
 # PlanetX → /var/www/planetx/dist
 # SaaS    → /var/www/saas/dist  （/tspace/ 路径）
 ```
@@ -188,7 +190,7 @@ pnpm --filter @looma/saas build
 | `DEPLOY_PATH` | `/opt/looma-zervi`（可省略，workflow 默认此路径） |
 | `ENV_JWT_SECRET` / `ENV_DEEPSEEK_API_KEY` | 生产密钥 |
 
-**Repository Variable（可选）：** `DEPLOY_NGINX_MODE=ip`（备案前默认，使用 `nginx-looma-zervi-ip.conf`）
+**历史配置说明（已停用）：** 旧版 `DEPLOY_NGINX_MODE=ip` 与根目录 `nginx-looma-zervi-ip.conf` 已移入 `docs/legacy/`；现行部署不再以该变量选择 nginx 配置。
 
 #### 1.5 远端自动化验收 ⭐
 
@@ -492,7 +494,7 @@ GitHub Actions Deploy 对应 Secrets：`ENV_JWT_SECRET`、`ENV_DEEPSEEK_API_KEY`
 
 | # | 项 | 处理 |
 |---|-----|------|
-| 1 | 端口 5000/5200 混乱 | ✅ 统一默认 **5200**：`run.py`、`.env.example`、`nginx-looma-zervi.conf`、Docker、PlanetX vite proxy、deploy.yml |
+| 1 | 端口 5000/5200 混乱 | ✅ 统一默认 **5200**：`run.py`、`.env.example`、Docker、PlanetX vite proxy、deploy.yml（历史 nginx 配置不再作为现行入口） |
 | 2 | PlanetX fallback staging IP | ✅ 改为 `http://127.0.0.1:5200` |
 | 3 | 脚本硬编码 Mac 路径 | ✅ 改为通用「请在仓库根目录运行」 |
 | 4 | backend/.env 缺失 | ✅ `backend/.env.example` + `start-full-mvp.sh` 从 `.env.example` 复制 |

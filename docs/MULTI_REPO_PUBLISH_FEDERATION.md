@@ -77,7 +77,7 @@ src/pages/PricingPage.tsx   fetch(`${apiBase}/v1/payment/providers|plans|checkou
 营销站**全部**经 `apiBase` 出站，仓内无 `https://genz.ltd/v1/...` 之类同源调用 →
 摘掉 apex `/v1` 反代不会影响定价页与结账。今后若要改 `apiBase`，必须先回到本条复核。
 
-`nginx-looma-zervi-overseas.conf` 本就已是干净版（头部：「Frontend is on Vercel (genz.ltd) — this config is API-only by default」），未改动，可作正确口径样板。
+`nginx-looma-zervi-overseas.conf` 是已退役的海外部署历史配置，现已移入 `docs/legacy/`。它保留原始结构供归档参考，不再作当前口径或配置样板。
 
 **关于 Live E2E 的 «genz-web landing» 阶段（实测口径，勿想当然）：**
 
