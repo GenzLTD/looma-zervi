@@ -40,8 +40,10 @@ SHORT_MIN, SHORT_MAX = 2, 8
 DEFAULT_DEEPSEEK_BASE = "https://api.deepseek.com/v1"
 
 # ── 1. 规则清洗 ─────────────────────────────────────────────────────────────
+# 「中山市?」带 (?!大学) 负向前瞻：中山大学是主体名，不能当地名前缀剥掉
+# （2027-01-01 真机教训：「中山大学附属第七医院」被剥成「大学附属第七医院」）。
 _CITY_PREFIX = re.compile(
-    r"^(广东省?|深圳市?|广州市?|湛江市?|佛山市?|珠海市?|东莞市?|中山市?|惠州市?|"
+    r"^(广东省?|深圳市?|广州市?|湛江市?|佛山市?|珠海市?|东莞市?|中山市?(?!大学)|惠州市?|"
     r"江门市?|肇庆市?|汕头市?|潮州市?|揭阳市?|汕尾市?|北京市?|上海市?|杭州市?|"
     r"南京市?|武汉市?|成都市?|重庆市?|西安市?)+"
 )
@@ -131,19 +133,32 @@ def main() -> int:
         return 2
     # split 模式（默认）下 schema_loader 只做 CREATE IF NOT EXISTS，旧库不会
     # 自动补列——本脚本幂等自迁移，部署后直接跑即可。
-    for needed, ddl in (
-        ("short_name", "ALTER TABLE companies ADD COLUMN short_name TEXT DEFAULT ''"),
-        ("short_name_source",
-         "ALTER TABLE companies ADD COLUMN short_name_source TEXT DEFAULT ''"),
-    ):
-        if needed not in cols:
-            try:
-                conn.execute(ddl)
-                conn.commit()
-                print(f"[migrate] companies.{needed} 列已补")
-            except sqlite3.OperationalError as e:
-                print(f"[migrate] 补列失败 {needed}: {e}", file=sys.stderr)
-                return 2
+    # dry-run 是只读预览：缺列时不执行 ALTER（2027-01-01 验收教训：ALTER 在
+    # dry-run 判断之前跑，会给只读预览带来 schema 副作用），改按空简称降级预览。
+    missing = [n for n in ("short_name", "short_name_source") if n not in cols]
+    if args.dry_run:
+        if missing:
+            print(f"[dry-run] companies 缺列 {', '.join(missing)}"
+                  "——真实执行时将自动补列；本次预览按空简称处理")
+        select_short = (
+            "'' AS short_name, '' AS short_name_source"
+            if missing else "co.short_name, co.short_name_source"
+        )
+    else:
+        for needed, ddl in (
+            ("short_name", "ALTER TABLE companies ADD COLUMN short_name TEXT DEFAULT ''"),
+            ("short_name_source",
+             "ALTER TABLE companies ADD COLUMN short_name_source TEXT DEFAULT ''"),
+        ):
+            if needed not in cols:
+                try:
+                    conn.execute(ddl)
+                    conn.commit()
+                    print(f"[migrate] companies.{needed} 列已补")
+                except sqlite3.OperationalError as e:
+                    print(f"[migrate] 补列失败 {needed}: {e}", file=sys.stderr)
+                    return 2
+        select_short = "co.short_name, co.short_name_source"
 
     ev = conn.execute(
         "SELECT id, name, status FROM jobfair_events WHERE id = ?",
@@ -155,7 +170,7 @@ def main() -> int:
     print(f"场次: {ev['name']} ({ev['status']})  db={db_path}")
 
     rows = conn.execute(
-        """SELECT co.id, co.name, co.booth_no, co.short_name, co.short_name_source
+        f"""SELECT co.id, co.name, co.booth_no, {select_short}
              FROM jobfair_event_companies ec
              JOIN companies co ON co.id = ec.company_id
             WHERE ec.event_id = ? AND co.booth_no <> ''
