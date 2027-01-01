@@ -211,7 +211,7 @@ sudo nginx -t && sudo nginx -s reload
 
 ### 4.2 后端机 — PlanetX / T-space（内测）
 
-`nginx-looma-zervi-ip.conf` 继续服务 `/`、`/tspace/`。GitHub `DEPLOY_NGINX_MODE=ip` 与 API 专域 **共存**。
+旧版 `nginx-looma-zervi-ip.conf` 已移入 `docs/legacy/`，不再是现行部署入口。现行切换以 API 专域和当前 GitHub Actions 部署配置为准。
 
 ### 4.3 后端机 — `api.genz.ltd` 过渡期
 
@@ -336,7 +336,7 @@ cd /opt/looma-zervi/docker && docker compose -p looma-zervi restart
           VITE_API_BASE: "https://api.szbolent.com.cn"
 ```
 
-GitHub Variable：`DEPLOY_NGINX_MODE = ip`
+历史变量：`DEPLOY_NGINX_MODE = ip`（已停用；旧配置见 `docs/legacy/nginx-looma-zervi-ip.conf`）
 
 ### 5.3 szbolent-portal `.env.production`（对照现状：`VITE_SITE_URL=http://47.115.168.107`）
 
