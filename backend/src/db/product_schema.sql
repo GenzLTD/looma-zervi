@@ -810,6 +810,11 @@ CREATE TABLE companies (
     id          TEXT PRIMARY KEY,
     name        TEXT NOT NULL,
     booth_no    TEXT DEFAULT '',               -- 展位号，如 A012
+    -- 展位牌 MVP：企业简称。离线管道回填（QCC 核实主体 -> 规则清洗 ->
+    -- DeepSeek 措辞 -> 长度校验），人工可覆盖（source=manual 优先）；
+    -- /events/<id>/booths 只读这两个字段，绝不实时外呼。
+    short_name        TEXT DEFAULT '',         -- 简称，如 华为；''=未回填
+    short_name_source TEXT DEFAULT '',         -- manual / rule / deepseek / ''
     industry    TEXT DEFAULT '',
     city        TEXT DEFAULT '',
     attendance  TEXT DEFAULT 'online_offline', -- online_offline | online_only

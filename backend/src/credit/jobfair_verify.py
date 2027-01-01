@@ -20,6 +20,8 @@ from src.credit.qcc_client import QccMcpError, check_company_credit
 logger = logging.getLogger("looma.jobfair_verify")
 
 # QCC 登记状态里视为「在营」的取值（正常经营状态集合）。
+# 注意：QCC 实际返回形如 "存续（在营、开业、在册）" 的带括号长串，
+# 判定必须用前缀匹配而非精确相等（2027-01-01 本地仿真实测 3/8 误杀）。
 OPERATING_STATUSES = ("存续", "在业", "在营", "开业", "正常")
 
 _VERIFY_CACHE_TTL_OK = 24 * 3600  # 已核实结果缓存 24h（与 credit 路由一致）
@@ -86,7 +88,7 @@ def _verify_one(company_name: str) -> dict:
     status = (info.status or "").strip()
     if not (info.company_name or "").strip() or not credit_code:
         return {"verified": False, "source": "not_found", "credit_code": "", "status": status}
-    if status not in OPERATING_STATUSES:
+    if not status.startswith(OPERATING_STATUSES):
         return {"verified": False, "source": "status_not_operating", "credit_code": credit_code, "status": status}
     return {"verified": True, "source": "qcc", "credit_code": credit_code, "status": status}
 
